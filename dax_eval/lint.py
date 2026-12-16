@@ -1,0 +1,109 @@
+"""Single-measure CLI DAX linter with optional TMDL schema binding checks.
+
+Usage:
+  python3 -m dax_eval.lint --dax "CALCULATE(SUM(Sales[Net]), FILTER(Sales, Sales[Net] > 100))"
+  python3 -m dax_eval.lint --tmdl-dir ./my-semantic-model < measure.dax
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from dax_eval.checker import (
+    IFERROR_RE,
+    TIME_INTEL_KEEPFILTERS_RE,
+    check_dax_safety,
+    check_schema_refs,
+    count_antipatterns,
+    strip_dax_comments_and_strings,
+    strip_measure_header,
+)
+from dax_eval.tmdl import load_tmdl_schema
+
+FIX_HINTS: dict[str, str] = {
+    "iferror": "Replace IFERROR/ISERROR with DIVIDE(num, den [, alt]) or COALESCE.",
+    "raw_div": "Use DIVIDE(num, den) instead of raw `/` to handle zero denominators safely.",
+    "full_table_filter": "Replace FILTER(Table, Table[Col] = X) with KEEPFILTERS(Table[Col] = X) inside CALCULATE.",
+    "countrows_filter": "Replace COUNTROWS(FILTER(Table, Table[Col] = X)) with CALCULATE(COUNTROWS(Table), KEEPFILTERS(...)).",
+    "all_bare_table_in_calc": "Replace ALL(Table) inside CALCULATE with ALLSELECTED(Dim[Col]) or REMOVEFILTERS(Dim[Col]) to preserve outer slicers.",
+    "iterator_callback": "Remove IF/SWITCH inside SUMX/AVERAGEX/MINX/MAXX to avoid Formula Engine CallbackDataID.",
+    "summarize_inline_agg": "Avoid inline aggregates in SUMMARIZE; use ADDCOLUMNS(VALUES(...), \"@Name\", CALCULATE(...)).",
+    "scalar_var_in_calculate": "Do not pass a scalar VAR inside CALCULATE expecting a filter shift; evaluate the measure inside CALCULATE.",
+    "repeated_time_calc": "Hoist repeated time-intelligence CALCULATE calls into a VAR.",
+}
+
+
+def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Lint one DAX measure RHS and return structured findings + plain-English hints."""
+    cleaned_expr = strip_measure_header(expr)
+    safe_ok, safety_errors = check_dax_safety(cleaned_expr)
+    stripped = strip_dax_comments_and_strings(cleaned_expr)
+    keepfilters_trap = bool(TIME_INTEL_KEEPFILTERS_RE.search(stripped))
+    iferror_hit = bool(IFERROR_RE.search(stripped))
+    antipatterns = count_antipatterns(cleaned_expr)
+
+    schema_ok = True
+    missing_refs: list[str] = []
+    if schema is not None:
+        schema_ok, missing_refs = check_schema_refs(cleaned_expr, schema)
+
+    issues: list[dict[str, str]] = []
+    for err in safety_errors:
+        issues.append({"code": err, "severity": "error", "hint": "Provide a single safe DAX measure expression with balanced delimiters."})
+    if keepfilters_trap:
+        issues.append({
+            "code": "keepfilters_time_intel_trap",
+            "severity": "error",
+            "hint": "Never wrap time-intelligence functions (DATEADD, DATESYTD, SAMEPERIODLASTYEAR) inside KEEPFILTERS.",
+        })
+    for ref in missing_refs:
+        issues.append({"code": "missing_schema_ref", "severity": "error", "hint": f"Reference not found in schema: {ref}"})
+    for name, count in antipatterns.items():
+        if name == "total" or count <= 0:
+            continue
+        severity = "error" if name in ("iferror", "scalar_var_in_calculate") else "warning"
+        issues.append({
+            "code": name,
+            "severity": severity,
+            "hint": FIX_HINTS.get(name, f"Anti-pattern detected: {name}"),
+        })
+
+    ok = safe_ok and schema_ok and not keepfilters_trap and not iferror_hit and antipatterns["total"] == 0
+    return {
+        "ok": ok,
+        "safe_syntax": safe_ok,
+        "schema_ok": schema_ok,
+        "keepfilters_time_trap": keepfilters_trap,
+        "antipattern_total": antipatterns["total"],
+        "issues": issues,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Lint a DAX measure for VertiPaq anti-patterns and schema refs.")
+    ap.add_argument("--dax", default=None, help="DAX expression string (reads stdin if omitted)")
+    ap.add_argument("--tmdl-dir", type=Path, default=None, help="Optional TMDL model directory for schema checks")
+    ap.add_argument("--json", action="store_true", help="Emit JSON output")
+    args = ap.parse_args(argv)
+
+    expr = args.dax if args.dax is not None else sys.stdin.read()
+    schema = load_tmdl_schema(args.tmdl_dir) if args.tmdl_dir else None
+    result = lint_dax(expr, schema=schema)
+
+    if args.json:
+        print(json.dumps(result))
+    else:
+        if result["ok"]:
+            print("OK: zero DAX errors or anti-patterns detected.")
+        else:
+            for issue in result["issues"]:
+                print(f"[{issue['severity'].upper()}] {issue['code']}: {issue['hint']}")
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

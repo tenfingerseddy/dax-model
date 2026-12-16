@@ -86,6 +86,12 @@ python3 -m dax_eval.runner \
   --base-url http://127.0.0.1:8080 \
   --model dax-model \
   --out results.json
+
+# 3. Lint any single DAX measure locally (with optional TMDL schema binding check)
+python3 -m dax_eval.lint \
+  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500))'
+
+python3 -m dax_eval.lint --tmdl-dir ./path/to/model < measure.dax
 ```
 
 ## What the benchmark checks

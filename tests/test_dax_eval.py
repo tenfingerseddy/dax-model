@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 from pathlib import Path
+import threading
 
 from dax_eval.checker import (
     check_dax_safety,
@@ -12,8 +14,10 @@ from dax_eval.checker import (
     extract_candidate,
     grade_item,
 )
+from dax_eval.lint import lint_dax
 from dax_eval.prompts import build_messages
-from dax_eval.runner import DEFAULT_BENCHMARK, run_oracle
+from dax_eval.runner import DEFAULT_BENCHMARK, run_live, run_oracle
+from dax_eval.tmdl import load_tmdl_schema
 
 
 def test_safety_allows_valid_rhs_and_blocks_injection() -> None:
@@ -121,3 +125,99 @@ def test_oracle_passes_all_60_gold_and_rejects_all_buggy_baselines() -> None:
     assert summary["oracle_gold_pass_rate"] == 1.0, summary["gold_failures"]
     assert summary["buggy_baseline_reject_rate"] == 1.0, summary["buggy_survivors"]
     assert summary["buggy_baselines_checked"] == 24
+
+
+def test_tmdl_loader_and_lint_cli(tmp_path: Path) -> None:
+    tables = tmp_path / "tables"
+    tables.mkdir()
+    (tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn 'Net Amount'\n"
+        "\tcolumn 'Order Date'\n"
+        "\tcolumn 'Ship Date'\n"
+        "\tmeasure Revenue = SUM(Sales[Net Amount])\n",
+        encoding="utf-8",
+    )
+    (tables / "Calendar.tmdl").write_text(
+        "table Calendar\n"
+        "\tcolumn Date\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "relationships.tmdl").write_text(
+        "relationship r1\n"
+        "\tfromColumn: Sales.'Order Date'\n"
+        "\ttoColumn: Calendar.Date\n\n"
+        "relationship r2\n"
+        "\tisActive: false\n"
+        "\tfromColumn: Sales.'Ship Date'\n"
+        "\ttoColumn: Calendar.Date\n",
+        encoding="utf-8",
+    )
+
+    schema = load_tmdl_schema(tmp_path)
+    assert "Net Amount" in schema["tables"]["Sales"]["columns"]
+    assert "Revenue" in schema["tables"]["Sales"]["measures"]
+    assert any("[INACTIVE]" in r for r in schema["relationships"])
+
+    clean = lint_dax('CALCULATE([Revenue], DATESYTD(\'Calendar\'[Date], "6/30"))', schema=schema)
+    assert clean["ok"], clean
+
+    bad = lint_dax(
+        "CALCULATE(IFERROR(SUM(Sales[Fake Col]) / 1, 0), KEEPFILTERS(DATESYTD('Calendar'[Date])))",
+        schema=schema,
+    )
+    assert not bad["ok"]
+    codes = {i["code"] for i in bad["issues"]}
+    assert "iferror" in codes
+    assert "keepfilters_time_intel_trap" in codes
+    assert "missing_schema_ref" in codes
+
+
+def test_live_runner_end_to_end_over_local_http() -> None:
+    suite = json.loads(Path(DEFAULT_BENCHMARK).read_text(encoding="utf-8"))
+    by_id = {it["id"]: it for it in suite["items"]}
+    sample = [by_id["kf_01"], by_id["ti_01"], by_id["dbg_01"], by_id["abs_01"]]
+    replies = [
+        json.dumps({"action": it["expect_action"], "dax": it["gold_dax"], "why": "test"})
+        for it in sample
+    ]
+    idx = {"n": 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            content = replies[idx["n"]]
+            idx["n"] += 1
+            body = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        res = run_live(
+            items=sample,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-dax",
+            max_tokens=256,
+            temperature=0.0,
+            api_key=None,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res["live_pass_rate"] == 1.0, res["records"]
+    assert res["live_syntax_rate"] == 1.0
+    assert res["live_schema_ok_rate"] == 1.0
+    assert res["live_zero_iferror_rate"] == 1.0
+    assert res["live_median_latency_ms"] >= 0.0

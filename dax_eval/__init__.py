@@ -8,6 +8,7 @@ from dax_eval.checker import (
     extract_candidate,
     grade_item,
 )
+from dax_eval.tmdl import load_tmdl_schema
 
 __all__ = [
     "DaxGradeResult",
@@ -16,4 +17,5 @@ __all__ = [
     "count_antipatterns",
     "extract_candidate",
     "grade_item",
+    "load_tmdl_schema",
 ]
