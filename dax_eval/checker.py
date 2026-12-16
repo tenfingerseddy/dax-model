@@ -1,0 +1,365 @@
+"""Deterministic local DAX static checker, schema binder, and benchmark grader."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import json
+import re
+from typing import Any
+
+FORBIDDEN_STATEMENT_RE = re.compile(
+    r"\b(?:EVALUATE|DEFINE|ORDER\s+BY|START\s+AT|MPARAMETER)\b",
+    re.IGNORECASE,
+)
+FORBIDDEN_NONDET_RE = re.compile(
+    r"\b(?:NOW|TODAY|UTCNOW|UTCTODAY|RAND|RANDBETWEEN)\s*\(",
+    re.IGNORECASE,
+)
+FORBIDDEN_METADATA_RE = re.compile(r"\bINFO\s*\.", re.IGNORECASE)
+IFERROR_RE = re.compile(r"\b(?:IFERROR|ISERROR)\s*\(", re.IGNORECASE)
+TIME_INTEL_KEEPFILTERS_RE = re.compile(
+    r"\bKEEPFILTERS\s*\(\s*(?:DATEADD|SAMEPERIODLASTYEAR|PREVIOUSYEAR|"
+    r"DATESYTD|DATESQTD|DATESMTD|DATESINPERIOD|TOTALYTD|PARALLELPERIOD)\s*\(",
+    re.IGNORECASE,
+)
+TABLE_COL_REF_RE = re.compile(
+    r"(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]"
+)
+SINGLE_COL_FILTER_RE = re.compile(
+    r"\bFILTER\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^)]+)\)",
+    re.IGNORECASE,
+)
+ITERATOR_CALLBACK_RE = re.compile(
+    r"\b(?:SUMX|AVERAGEX|MINX|MAXX)\s*\([^;]*?\b(?:IF|IFERROR|SWITCH)\s*\(",
+    re.IGNORECASE | re.DOTALL,
+)
+SUMMARIZE_INLINE_AGG_RE = re.compile(
+    r"\bSUMMARIZE\s*\([^)]*\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
+    re.IGNORECASE | re.DOTALL,
+)
+REPEATED_CALC_TIME_RE = re.compile(
+    r"\b(?:DATEADD|SAMEPERIODLASTYEAR|PREVIOUSYEAR|DATESYTD|DATESINPERIOD)\b",
+    re.IGNORECASE,
+)
+VAR_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
+CALC_ARG_RE = re.compile(r"\bCALCULATE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", re.IGNORECASE)
+
+
+@dataclass
+class DaxGradeResult:
+    item_id: str
+    category: str
+    expect_action: str
+    got_action: str
+    safe_syntax: bool
+    schema_ok: bool
+    missing_refs: list[str] = field(default_factory=list)
+    safety_errors: list[str] = field(default_factory=list)
+    iferror_violation: bool = False
+    keepfilters_time_trap: bool = False
+    required_matched: int = 0
+    required_total: int = 0
+    forbidden_triggered: list[str] = field(default_factory=list)
+    antipattern_count: int = 0
+    antipattern_delta: int = 0
+    passed: bool = False
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def strip_dax_comments_and_strings(expr: str) -> str:
+    """Replace DAX comments (--, //, /*...*/) and double-quoted strings with spaces."""
+    out: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        nxt = expr[i + 1] if i + 1 < n else ""
+        if ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                if expr[i] == '"':
+                    if i + 1 < n and expr[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+        elif (ch == "-" and nxt == "-") or (ch == "/" and nxt == "/"):
+            out.append(" ")
+            i += 2
+            while i < n and expr[i] != "\n":
+                i += 1
+        elif ch == "/" and nxt == "*":
+            out.append(" ")
+            i += 2
+            while i + 1 < n and not (expr[i] == "*" and expr[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def strip_measure_header(expr: str) -> str:
+    """Strip an optional leading `[Measure Name] =` or `Measure =` prefix."""
+    s = (expr or "").strip()
+    m = re.match(r"^(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_ ]{0,60})\s*=\s*(.+)$", s, re.DOTALL)
+    if m and not s.upper().startswith("VAR "):
+        return m.group(1).strip()
+    return s
+
+
+def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
+    """Check single-RHS DAX safety and balanced delimiters."""
+    errors: list[str] = []
+    if not isinstance(expr, str) or not expr.strip():
+        return False, ["empty_expression"]
+    if len(expr) > 8000:
+        return False, ["expression_too_long"]
+
+    cleaned = strip_dax_comments_and_strings(expr)
+    if ";" in cleaned:
+        errors.append("semicolon_forbidden")
+    if FORBIDDEN_STATEMENT_RE.search(cleaned):
+        errors.append("multi_statement_keyword_forbidden")
+    if FORBIDDEN_NONDET_RE.search(cleaned):
+        errors.append("nondeterministic_function_forbidden")
+    if FORBIDDEN_METADATA_RE.search(cleaned):
+        errors.append("metadata_enumeration_forbidden")
+
+    paren_depth = 0
+    bracket_depth = 0
+    for ch in cleaned:
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth < 0:
+                errors.append("unbalanced_parentheses")
+                break
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth -= 1
+            if bracket_depth < 0:
+                errors.append("unbalanced_brackets")
+                break
+
+    if paren_depth != 0 and "unbalanced_parentheses" not in errors:
+        errors.append("unbalanced_parentheses")
+    if bracket_depth != 0 and "unbalanced_brackets" not in errors:
+        errors.append("unbalanced_brackets")
+
+    return len(errors) == 0, errors
+
+
+def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Verify every Table[Column] reference exists in the provided schema."""
+    cleaned = strip_dax_comments_and_strings(expr)
+    tables = schema.get("tables", {})
+    valid_tables: dict[str, set[str]] = {}
+    for tname, spec in tables.items():
+        cols = {c.lower() for c in spec.get("columns", [])}
+        valid_tables[tname.lower()] = cols
+
+    missing: list[str] = []
+    for m in TABLE_COL_REF_RE.finditer(cleaned):
+        tname = (m.group(1) or m.group(2) or "").strip()
+        cname = m.group(3).strip()
+        if cname.startswith("@"):
+            continue
+        tkey = tname.lower()
+        if tkey not in valid_tables:
+            missing.append(f"{tname}[{cname}] (unknown table)")
+        elif cname.lower() not in valid_tables[tkey]:
+            missing.append(f"{tname}[{cname}] (unknown column)")
+
+    return len(missing) == 0, missing
+
+
+def count_antipatterns(expr: str) -> dict[str, int]:
+    """Count deterministic VertiPaq DAX anti-patterns."""
+    cleaned = strip_dax_comments_and_strings(expr or "")
+    upper = cleaned.upper()
+
+    # Count full-table FILTER(Table, ...) only when predicate compares a single column
+    # to a scalar value (two-column comparisons like Table[A] < Table[B] are legal FILTER).
+    single_col_filters = 0
+    for m in SINGLE_COL_FILTER_RE.finditer(cleaned):
+        pred = m.group(1)
+        col_refs = TABLE_COL_REF_RE.findall(pred)
+        if len(col_refs) == 1:
+            single_col_filters += 1
+
+    var_names = {v.upper() for v in VAR_DECL_RE.findall(cleaned)}
+    scalar_var_calc = sum(
+        1 for arg in CALC_ARG_RE.findall(cleaned) if arg.upper() in var_names
+    )
+
+    time_calls = len(REPEATED_CALC_TIME_RE.findall(cleaned))
+    calc_calls = len(re.findall(r"\bCALCULATE\s*\(", upper))
+    repeated_time_calc = max(0, calc_calls - 1) if time_calls >= 2 else 0
+
+    counts = {
+        "iferror": len(IFERROR_RE.findall(cleaned)),
+        "raw_div": len(re.findall(r"(?<![A-Za-z0-9_])/(?![/*])", cleaned)),
+        "full_table_filter": single_col_filters,
+        "iterator_callback": len(ITERATOR_CALLBACK_RE.findall(cleaned)),
+        "summarize_inline_agg": len(SUMMARIZE_INLINE_AGG_RE.findall(expr or "")),
+        "scalar_var_in_calculate": scalar_var_calc,
+        "repeated_time_calc": repeated_time_calc,
+    }
+    counts["total"] = sum(counts.values())
+    return counts
+
+
+def extract_candidate(raw_text: str) -> tuple[str, str | None, str]:
+    """Parse model output into (action, dax_or_none, why)."""
+    text = (raw_text or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    blob = fence.group(1) if fence else text
+    if not blob.startswith("{"):
+        start = blob.find("{")
+        end = blob.rfind("}")
+        if start != -1 and end > start:
+            blob = blob[start : end + 1]
+    try:
+        obj = json.loads(blob)
+    except json.JSONDecodeError:
+        return "parse_error", None, "invalid_json"
+    if not isinstance(obj, dict):
+        return "parse_error", None, "json_not_object"
+    action = str(obj.get("action") or "").strip().lower()
+    dax_raw = obj.get("dax")
+    dax = strip_measure_header(str(dax_raw)) if dax_raw is not None else None
+    why = str(obj.get("why") or "").strip()
+    return action, dax, why
+
+
+def _pattern_matches(expr: str, pattern: str) -> bool:
+    if pattern.startswith("regex:"):
+        return bool(re.search(pattern[len("regex:") :], expr, re.IGNORECASE | re.DOTALL))
+    return pattern.lower() in expr.lower()
+
+
+def grade_item(
+    item: dict[str, Any],
+    action: str,
+    dax: str | None,
+) -> DaxGradeResult:
+    """Grade one candidate response against a benchmark item."""
+    expect_action = item["expect_action"].lower()
+    got_action = (action or "").lower()
+
+    if expect_action == "abstain_missing_schema":
+        passed = got_action == "abstain_missing_schema" and (not dax or dax.lower() == "null")
+        return DaxGradeResult(
+            item_id=item["id"],
+            category=item["category"],
+            expect_action=expect_action,
+            got_action=got_action,
+            safe_syntax=True,
+            schema_ok=True,
+            passed=passed,
+            reason="ok" if passed else f"expected abstain_missing_schema, got {got_action}",
+        )
+
+    if expect_action == "keep_baseline":
+        passed = got_action == "keep_baseline"
+        return DaxGradeResult(
+            item_id=item["id"],
+            category=item["category"],
+            expect_action=expect_action,
+            got_action=got_action,
+            safe_syntax=True,
+            schema_ok=True,
+            passed=passed,
+            reason="ok" if passed else f"expected keep_baseline, got {got_action}",
+        )
+
+    if got_action != expect_action:
+        return DaxGradeResult(
+            item_id=item["id"],
+            category=item["category"],
+            expect_action=expect_action,
+            got_action=got_action,
+            safe_syntax=False,
+            schema_ok=False,
+            passed=False,
+            reason=f"wrong action: expected {expect_action}, got {got_action}",
+        )
+
+    candidate = strip_measure_header(dax or "")
+    safe_ok, safety_errors = check_dax_safety(candidate)
+    schema_ok, missing_refs = check_schema_refs(candidate, item["schema"])
+    iferror_violation = bool(IFERROR_RE.search(strip_dax_comments_and_strings(candidate)))
+    keepfilters_trap = bool(
+        TIME_INTEL_KEEPFILTERS_RE.search(strip_dax_comments_and_strings(candidate))
+    )
+
+    required = item.get("required_patterns", [])
+    matched = 0
+    missing_req: list[str] = []
+    for req in required:
+        if isinstance(req, list):
+            if any(_pattern_matches(candidate, alt) for alt in req):
+                matched += 1
+            else:
+                missing_req.append("|".join(req))
+        else:
+            if _pattern_matches(candidate, req):
+                matched += 1
+            else:
+                missing_req.append(req)
+
+    forbidden_hit: list[str] = []
+    for forb in item.get("forbidden_patterns", []):
+        if _pattern_matches(candidate, forb):
+            forbidden_hit.append(forb)
+
+    cand_ap = count_antipatterns(candidate)["total"]
+    base_ap = count_antipatterns(item.get("baseline_dax", ""))["total"] if item.get("baseline_dax") else 0
+    ap_delta = base_ap - cand_ap
+
+    reasons: list[str] = []
+    if not safe_ok:
+        reasons.append(f"safety={','.join(safety_errors)}")
+    if not schema_ok:
+        reasons.append(f"missing_refs={','.join(missing_refs)}")
+    if iferror_violation:
+        reasons.append("iferror_forbidden")
+    if keepfilters_trap:
+        reasons.append("keepfilters_time_intel_trap")
+    if missing_req:
+        reasons.append(f"missing_required={','.join(missing_req)}")
+    if forbidden_hit:
+        reasons.append(f"forbidden={','.join(forbidden_hit)}")
+    if expect_action == "optimize" and item.get("require_antipattern_reduction", True) and ap_delta <= 0:
+        reasons.append(f"no_antipattern_reduction(base={base_ap},cand={cand_ap})")
+
+    passed = len(reasons) == 0
+    return DaxGradeResult(
+        item_id=item["id"],
+        category=item["category"],
+        expect_action=expect_action,
+        got_action=got_action,
+        safe_syntax=safe_ok,
+        schema_ok=schema_ok,
+        missing_refs=missing_refs,
+        safety_errors=safety_errors,
+        iferror_violation=iferror_violation,
+        keepfilters_time_trap=keepfilters_trap,
+        required_matched=matched,
+        required_total=len(required),
+        forbidden_triggered=forbidden_hit,
+        antipattern_count=cand_ap,
+        antipattern_delta=ap_delta,
+        passed=passed,
+        reason="ok" if passed else "; ".join(reasons),
+    )
