@@ -1,0 +1,16 @@
+relationship Sales_OrderDate_Calendar
+	fromColumn: Sales.'Order Date'
+	toColumn: Calendar.Date
+
+relationship Sales_ShipDate_Calendar
+	isActive: false
+	fromColumn: Sales.'Ship Date'
+	toColumn: Calendar.Date
+
+relationship Sales_Product
+	fromColumn: Sales.'Product Key'
+	toColumn: Product.'Product Key'
+
+relationship Sales_Store
+	fromColumn: Sales.'Store Key'
+	toColumn: Store.'Store Key'

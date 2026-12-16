@@ -6,17 +6,105 @@ from pathlib import Path
 import re
 from typing import Any
 
-_QUOTED_OR_IDENT = r"(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_ .-]*))"
 _COL_RE = re.compile(r"^\s*column\s+(?:'([^']+)'|([^\s=]+))")
-_MEAS_RE = re.compile(r"^\s*measure\s+(?:'([^']+)'|([^\s=]+))\s*=")
+_MEAS_RE = re.compile(r"^(\s*)measure\s+(?:'([^']+)'|([^\s=]+))\s*=(.*)$")
 _TABLE_RE = re.compile(r"^\s*table\s+(?:'([^']+)'|(.+))$")
 _FROM_RE = re.compile(r"^\s*fromColumn\s*:\s*(.+)$")
 _TO_RE = re.compile(r"^\s*toColumn\s*:\s*(.+)$")
 _INACTIVE_RE = re.compile(r"^\s*isActive\s*:\s*false\b", re.IGNORECASE)
+_META_PROP_RE = re.compile(
+    r"^(?:formatString|displayFolder|lineageTag|isHidden|description|dataCategory|annotation|changedProperty)\s*:",
+    re.IGNORECASE,
+)
 
 
 def _clean_ref(raw: str) -> str:
     return raw.strip().strip('"')
+
+
+def _indent_width(line: str) -> int:
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip(" "))
+
+
+def extract_tmdl_measures(tmdl_text: str, default_table: str) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Parse one .tmdl table file into (table_name, columns, measures_with_dax)."""
+    lines = tmdl_text.splitlines()
+    table_name = default_table
+    cols: list[str] = []
+    measures: list[dict[str, str]] = []
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        mt = _TABLE_RE.match(line)
+        if mt:
+            table_name = (mt.group(1) or mt.group(2) or default_table).strip()
+            i += 1
+            continue
+
+        mc = _COL_RE.match(line)
+        if mc:
+            col = (mc.group(1) or mc.group(2) or "").strip()
+            if col and col not in cols:
+                cols.append(col)
+            i += 1
+            continue
+
+        mm = _MEAS_RE.match(line)
+        if mm:
+            base_indent = _indent_width(line)
+            mname = (mm.group(2) or mm.group(3) or "").strip()
+            rhs = mm.group(4).strip()
+            expr_lines: list[str] = []
+
+            if rhs == "```":
+                i += 1
+                while i < n and lines[i].strip() != "```":
+                    expr_lines.append(lines[i].strip())
+                    i += 1
+                if i < n and lines[i].strip() == "```":
+                    i += 1
+            elif rhs:
+                expr_lines.append(rhs)
+                i += 1
+            else:
+                i += 1
+                while i < n:
+                    nxt = lines[i]
+                    stripped = nxt.strip()
+                    if not stripped:
+                        i += 1
+                        continue
+                    if _indent_width(nxt) <= base_indent:
+                        break
+                    if _META_PROP_RE.match(stripped):
+                        break
+                    expr_lines.append(stripped)
+                    i += 1
+
+            dax = "\n".join(expr_lines).strip()
+            if mname:
+                measures.append({"table": table_name, "name": mname, "dax": dax})
+            continue
+
+        i += 1
+
+    return table_name, cols, measures
+
+
+def load_tmdl_measures(model_dir: Path) -> list[dict[str, str]]:
+    """Extract every measure (table, name, dax) across all tables/*.tmdl files."""
+    root = Path(model_dir)
+    tables_dir = root / "tables"
+    if not tables_dir.is_dir():
+        raise FileNotFoundError(f"Expected a tables/ folder inside TMDL directory: {root}")
+    out: list[dict[str, str]] = []
+    for tf in sorted(tables_dir.glob("*.tmdl")):
+        _, _, measures = extract_tmdl_measures(tf.read_text(encoding="utf-8", errors="ignore"), tf.stem)
+        out.extend(measures)
+    return out
 
 
 def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
@@ -28,26 +116,13 @@ def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
 
     tables: dict[str, dict[str, list[str]]] = {}
     for tf in sorted(tables_dir.glob("*.tmdl")):
-        table_name = tf.stem
-        cols: list[str] = []
-        measures: list[str] = []
-        for line in tf.read_text(encoding="utf-8", errors="ignore").splitlines():
-            mt = _TABLE_RE.match(line)
-            if mt:
-                table_name = (mt.group(1) or mt.group(2) or tf.stem).strip()
-                continue
-            mc = _COL_RE.match(line)
-            if mc:
-                col = (mc.group(1) or mc.group(2) or "").strip()
-                if col and col not in cols:
-                    cols.append(col)
-                continue
-            mm = _MEAS_RE.match(line)
-            if mm:
-                meas = (mm.group(1) or mm.group(2) or "").strip()
-                if meas and meas not in measures:
-                    measures.append(meas)
-        tables[table_name] = {"columns": cols, "measures": measures}
+        table_name, cols, measures = extract_tmdl_measures(
+            tf.read_text(encoding="utf-8", errors="ignore"), tf.stem
+        )
+        tables[table_name] = {
+            "columns": cols,
+            "measures": [m["name"] for m in measures],
+        }
 
     relationships: list[str] = []
     rel_file = root / "relationships.tmdl"

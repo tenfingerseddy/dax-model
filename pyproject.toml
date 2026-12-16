@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dax-model-eval"
+version = "0.4.0"
+description = "Zero-dependency local DAX eval harness, TMDL linter, and CLI assistant for open-weight Power BI and Microsoft Fabric DAX models."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/tenfingerseddy/dax-model"
+Models = "https://huggingface.co/tenfingers/dax-model"
+
+[project.scripts]
+dax-eval = "dax_eval.runner:main"
+dax-lint = "dax_eval.lint:main"
+dax-ask = "dax_eval.ask:main"
+
+[tool.setuptools.packages.find]
+include = ["dax_eval*"]

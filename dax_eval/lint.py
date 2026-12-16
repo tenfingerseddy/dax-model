@@ -1,8 +1,9 @@
-"""Single-measure CLI DAX linter with optional TMDL schema binding checks.
+"""Single-measure and whole-TMDL CLI DAX linter with schema binding checks.
 
 Usage:
   python3 -m dax_eval.lint --dax "CALCULATE(SUM(Sales[Net]), FILTER(Sales, Sales[Net] > 100))"
-  python3 -m dax_eval.lint --tmdl-dir ./my-semantic-model < measure.dax
+  python3 -m dax_eval.lint --tmdl-dir ./examples/retail_star < measure.dax
+  python3 -m dax_eval.lint --audit-tmdl ./examples/retail_star
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
-from dax_eval.tmdl import load_tmdl_schema
+from dax_eval.tmdl import load_tmdl_measures, load_tmdl_schema
 
 FIX_HINTS: dict[str, str] = {
     "iferror": "Replace IFERROR/ISERROR with DIVIDE(num, den [, alt]) or COALESCE.",
@@ -31,7 +32,7 @@ FIX_HINTS: dict[str, str] = {
     "countrows_filter": "Replace COUNTROWS(FILTER(Table, Table[Col] = X)) with CALCULATE(COUNTROWS(Table), KEEPFILTERS(...)).",
     "all_bare_table_in_calc": "Replace ALL(Table) inside CALCULATE with ALLSELECTED(Dim[Col]) or REMOVEFILTERS(Dim[Col]) to preserve outer slicers.",
     "iterator_callback": "Remove IF/SWITCH inside SUMX/AVERAGEX/MINX/MAXX to avoid Formula Engine CallbackDataID.",
-    "summarize_inline_agg": "Avoid inline aggregates in SUMMARIZE; use ADDCOLUMNS(VALUES(...), \"@Name\", CALCULATE(...)).",
+    "summarize_inline_agg": 'Avoid inline aggregates in SUMMARIZE; use ADDCOLUMNS(VALUES(...), "@Name", CALCULATE(...)).',
     "scalar_var_in_calculate": "Do not pass a scalar VAR inside CALCULATE expecting a filter shift; evaluate the measure inside CALCULATE.",
     "repeated_time_calc": "Hoist repeated time-intelligence CALCULATE calls into a VAR.",
 }
@@ -53,7 +54,11 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
 
     issues: list[dict[str, str]] = []
     for err in safety_errors:
-        issues.append({"code": err, "severity": "error", "hint": "Provide a single safe DAX measure expression with balanced delimiters."})
+        issues.append({
+            "code": err,
+            "severity": "error",
+            "hint": "Provide a single safe DAX measure expression with balanced delimiters.",
+        })
     if keepfilters_trap:
         issues.append({
             "code": "keepfilters_time_intel_trap",
@@ -61,7 +66,11 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
             "hint": "Never wrap time-intelligence functions (DATEADD, DATESYTD, SAMEPERIODLASTYEAR) inside KEEPFILTERS.",
         })
     for ref in missing_refs:
-        issues.append({"code": "missing_schema_ref", "severity": "error", "hint": f"Reference not found in schema: {ref}"})
+        issues.append({
+            "code": "missing_schema_ref",
+            "severity": "error",
+            "hint": f"Reference not found in schema: {ref}",
+        })
     for name, count in antipatterns.items():
         if name == "total" or count <= 0:
             continue
@@ -83,12 +92,54 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
+def audit_tmdl_model(model_dir: Path) -> dict[str, Any]:
+    """Lint every measure across all tables/*.tmdl files in a TMDL semantic model folder."""
+    schema = load_tmdl_schema(model_dir)
+    measures = load_tmdl_measures(model_dir)
+    results: list[dict[str, Any]] = []
+    failed = 0
+    for m in measures:
+        r = lint_dax(m["dax"], schema=schema)
+        if not r["ok"]:
+            failed += 1
+        results.append({
+            "table": m["table"],
+            "measure": m["name"],
+            "ok": r["ok"],
+            "issues": r["issues"],
+        })
+    return {
+        "model": schema["name"],
+        "measures_total": len(measures),
+        "measures_passed": len(measures) - failed,
+        "measures_failed": failed,
+        "ok": failed == 0,
+        "results": results,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Lint a DAX measure for VertiPaq anti-patterns and schema refs.")
+    ap = argparse.ArgumentParser(description="Lint a DAX measure or audit an entire TMDL semantic model folder.")
     ap.add_argument("--dax", default=None, help="DAX expression string (reads stdin if omitted)")
     ap.add_argument("--tmdl-dir", type=Path, default=None, help="Optional TMDL model directory for schema checks")
+    ap.add_argument("--audit-tmdl", type=Path, default=None, help="Audit every measure inside a TMDL model directory")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
+
+    if args.audit_tmdl is not None:
+        report = audit_tmdl_model(args.audit_tmdl)
+        if args.json:
+            print(json.dumps(report))
+        else:
+            print(
+                f"Model {report['model']}: {report['measures_passed']}/{report['measures_total']} measures clean."
+            )
+            for item in report["results"]:
+                if not item["ok"]:
+                    print(f"  {item['table']}[{item['measure']}]:")
+                    for issue in item["issues"]:
+                        print(f"    [{issue['severity'].upper()}] {issue['code']}: {issue['hint']}")
+        return 0 if report["ok"] else 1
 
     expr = args.dax if args.dax is not None else sys.stdin.read()
     schema = load_tmdl_schema(args.tmdl_dir) if args.tmdl_dir else None

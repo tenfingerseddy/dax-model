@@ -1,0 +1,12 @@
+relationship Journal_PostingDate_Calendar
+	fromColumn: Journal.'Posting Date'
+	toColumn: Calendar.Date
+
+relationship Journal_SettlementDate_Calendar
+	isActive: false
+	fromColumn: Journal.'Settlement Date'
+	toColumn: Calendar.Date
+
+relationship Journal_Accounts
+	fromColumn: Journal.'Account Key'
+	toColumn: Accounts.'Account Key'

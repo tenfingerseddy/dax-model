@@ -54,60 +54,77 @@ ollama create dax-model-35b -f ollama/Modelfile.qwen4-35b-lora
 DAX_EVAL_BASE_URL=http://127.0.0.1:11434 DAX_EVAL_MODEL=dax-model-4b ./eval.sh
 ```
 
-### Send a DAX request
+### Ask your local DAX model against a real TMDL folder
+
+Use the bundled `examples/retail_star` or `examples/au_ledger` TMDL models (or point `--tmdl-dir` at your own PBIP semantic model). The CLI reads your schema, calls `llama-server` or Ollama, lints the returned DAX, and runs up to 1 static-linter repair turn automatically:
 
 ```bash
-curl -s http://127.0.0.1:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "dax-model",
-    "temperature": 0,
-    "messages": [
-      {"role": "system", "content": "Reply with one JSON object: {\"action\": \"optimize\" | \"keep_baseline\", \"dax\": \"...\", \"why\": \"...\"}"},
-      {"role": "user", "content": "Model: RetailStar\n- Table Sales: columns=[Net Amount, Product Key]\n- Table Product: columns=[Product Key, Category]\nOptimize:\nCALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500), FILTER(Product, Product[Category] = \"Electronics\"))"}
-    ]
-  }'
+# Author a new measure from a business request
+python3 -m dax_eval.ask \
+  --tmdl-dir examples/retail_star \
+  --mode author \
+  --table Sales \
+  --name "AU FY YTD Shipped Revenue" \
+  --ask "Australian July-June FY YTD Revenue by inactive Ship Date" \
+  --base-url http://127.0.0.1:8080
+
+# Optimize an existing slow measure
+python3 -m dax_eval.ask \
+  --tmdl-dir examples/retail_star \
+  --mode optimize \
+  --table Sales \
+  --name "High Value Electronics Sales" \
+  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500), FILTER(Product, Product[Category] = "Electronics"))' \
+  --base-url http://127.0.0.1:8080
 ```
 
-## Run the local benchmark
+## Run the local benchmark and TMDL linter
 
-This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests.
+This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval`, `dax-lint`, and `dax-ask` commands with `pip install -e .`.
 
 ```bash
-# 1. Offline hygiene, unit tests, and 60-item oracle benchmark check (< 2 seconds)
+# 1. Offline hygiene, unit tests, TMDL example audits, and 100-item oracle check (< 2 seconds)
 ./eval.sh
 
 # 2. Evaluate any live local llama-server, Ollama, or OpenAI-compatible endpoint
 DAX_EVAL_BASE_URL=http://127.0.0.1:8080 DAX_EVAL_MODEL=dax-model ./eval.sh
 
-# Or invoke the runner directly and save per-item results
+# Or invoke the runner directly (with optional 1-turn static-linter self-repair)
 python3 -m dax_eval.runner \
   --mode live \
   --base-url http://127.0.0.1:8080 \
   --model dax-model \
+  --self-repair 1 \
   --out results.json
 
-# 3. Lint any single DAX measure locally (with optional TMDL schema binding check)
-python3 -m dax_eval.lint \
-  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500))'
+# 3. Audit every measure in a Power BI / Fabric TMDL semantic model folder (CI-ready)
+python3 -m dax_eval.lint --audit-tmdl examples/retail_star
+python3 -m dax_eval.lint --audit-tmdl examples/au_ledger
 
-python3 -m dax_eval.lint --tmdl-dir ./path/to/model < measure.dax
+# 4. Lint a single DAX measure against a TMDL schema
+python3 -m dax_eval.lint \
+  --tmdl-dir examples/retail_star \
+  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500))'
 ```
 
 ## What the benchmark checks
 
-`benchmarks/dax_bench_60.json` tests 60 real Power BI and Fabric patterns across 10 groups (6 items each):
+`benchmarks/dax_bench_100.json` tests 100 real Power BI and Fabric patterns across 14 groups:
 
-1. `filter_to_keepfilters`: replacing full-table `FILTER` and `COUNTROWS(FILTER(...))` with `KEEPFILTERS` while preserving slicers.
-2. `callback_and_iterators`: removing `SUMX`/`AVERAGEX`/`MAXX` `IF`/`SWITCH` callbacks and inline `SUMMARIZE` aggregates.
-3. `iferror_and_var_caching`: replacing `IFERROR` with `DIVIDE`, hoisting repeated time-intelligence `CALCULATE` calls into `VAR`, and removing `ALL(Fact)` slicer wipes.
-4. `time_intel_au_fy`: Australian July-June FY (`"6/30"`), rolling 12M and 28D `DATESINPERIOD`, and `USERELATIONSHIP` on inactive dates.
-5. `enterprise_authoring`: `ALLSELECTED` visual shares, disconnected `TREATAS` budgets, `SELECTEDVALUE` parameters, `ISINSCOPE`, `RANKX`, and `COALESCE`.
-6. `semi_additive_and_snapshots`: latest/earliest snapshot balances, `LASTNONBLANKVALUE` per-account balances, FTE headcount, and closing inventory value.
-7. `window_and_modern_dax`: `OFFSET`, `WINDOW`, `INDEX`, `RANK` (`DENSE`), `ROWNUMBER`, `ORDERBY`, and `PARTITIONBY`.
-8. `wrong_total_debug`: catching scalar `VAR` inside `CALCULATE`, averaged ratios, `ALL(Fact)` slicer wipes, `KEEPFILTERS(SAMEPERIODLASTYEAR(...))`, missing `USERELATIONSHIP`, and summed snapshots.
-9. `restraint_keep_baseline`: leaving already-optimal DAX alone, including legal two-column `FILTER(Sales, Sales[Net Amount] < Sales[Gross Amount])`.
-10. `abstain_missing_schema`: refusing to invent missing columns when the requested metric does not exist in the schema.
+1. `filter_to_keepfilters` (8): replacing full-table `FILTER` and `COUNTROWS(FILTER(...))` with `KEEPFILTERS` while preserving slicers.
+2. `callback_and_iterators` (6): removing `SUMX`/`AVERAGEX`/`MAXX` `IF`/`SWITCH` callbacks and inline `SUMMARIZE` aggregates.
+3. `iferror_and_var_caching` (6): replacing `IFERROR` with `DIVIDE`, hoisting repeated time-intelligence `CALCULATE` calls into `VAR`, and removing `ALL(Fact)` slicer wipes.
+4. `time_intel_au_fy` (6): Australian July-June FY (`"6/30"`), rolling 12M and 28D `DATESINPERIOD`, and `USERELATIONSHIP` on inactive dates.
+5. `enterprise_authoring` (6): `ALLSELECTED` visual shares, disconnected `TREATAS` budgets, `SELECTEDVALUE` parameters, `ISINSCOPE`, `RANKX`, and `COALESCE`.
+6. `semi_additive_and_snapshots` (6): latest/earliest snapshot balances, `LASTNONBLANKVALUE` per-account balances, FTE headcount, and closing inventory value.
+7. `window_and_modern_dax` (6): `OFFSET`, `WINDOW`, `INDEX`, `RANK` (`DENSE`), `ROWNUMBER`, `ORDERBY`, and `PARTITIONBY`.
+8. `calculation_groups_and_format` (8): `SELECTEDMEASURE()`, `ISSELECTEDMEASURE` exclusion guards, and dynamic `SELECTEDMEASUREFORMATSTRING()`.
+9. `lineage_and_virtual_rels` (8): multi-column tuple `TREATAS`, `INTERSECT`/`EXCEPT` lineage preservation, and `KEEPFILTERS(TOPN(...))`.
+10. `blank_unknown_and_equality` (8): `VALUES` vs `DISTINCT` unknown member, `ALLNOBLANKROW`, strict `==` vs loose `=` on `BLANK` vs `0`, and blank-preserving scaling.
+11. `relationships_m2m_and_security` (8): `CROSSFILTER(..., Both)` bridge tables, `CROSSFILTER(..., None)`, explicit bridge filters, and dual-date gaps.
+12. `wrong_total_debug` (8): catching scalar `VAR` inside `CALCULATE`, averaged ratios, `ALL(Fact)` slicer wipes, `KEEPFILTERS(DATEADD/DATESYTD/SAMEPERIODLASTYEAR)`, loose `= 0`, missing `USERELATIONSHIP`, and summed snapshots.
+13. `restraint_keep_baseline` (8): leaving already-optimal DAX alone, including legal two-column `FILTER(Sales, Sales[Net Amount] < Sales[Gross Amount])`.
+14. `abstain_missing_schema` (8): refusing to invent missing columns when the requested metric does not exist in the schema.
 
 ## Licence
 

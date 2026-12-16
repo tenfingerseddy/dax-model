@@ -1,8 +1,8 @@
 {
-  "suite_id": "dax_bench_60_v1",
-  "version": "2.0.0",
+  "suite_id": "dax_bench_100_v1",
+  "version": "3.0.0",
   "license": "Apache-2.0",
-  "description": "Clean-room 60-item DAX optimization, authoring, window functions, wrong-total debugging, and restraint benchmark with inline schemas.",
+  "description": "Clean-room 100-item DAX optimization, authoring, calculation groups, lineage, blank semantics, relationships, window functions, wrong-total debugging, and restraint benchmark with inline schemas.",
   "items": [
     {
       "id": "kf_01",
@@ -4228,6 +4228,2665 @@
         ]
       },
       "business_ask": "Calculate the percentage of web checkout sessions that bounced before placing an order.",
+      "gold_dax": null
+    },
+    {
+      "id": "cg_01",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "YTD Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation group item expression that computes Australian July-June YTD over SELECTEDMEASURE() using 'Calendar'[Date].",
+      "gold_dax": "CALCULATE(SELECTEDMEASURE(), DATESYTD('Calendar'[Date], \"6/30\"))",
+      "required_patterns": [
+        "SELECTEDMEASURE()",
+        "DATESYTD",
+        [
+          "\"6/30\"",
+          "\"06/30\""
+        ]
+      ],
+      "forbidden_patterns": [
+        "IFERROR",
+        "KEEPFILTERS(DATESYTD"
+      ]
+    },
+    {
+      "id": "cg_02",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Guarded YoY Pct Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item that returns YoY % change on SELECTEDMEASURE() via VAR and DIVIDE, except when ISSELECTEDMEASURE([Revenue]) is false return SELECTEDMEASURE() unchanged.",
+      "gold_dax": "IF(ISSELECTEDMEASURE([Revenue]), VAR Cur = SELECTEDMEASURE() VAR Prev = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date])) RETURN DIVIDE(Cur - Prev, Prev), SELECTEDMEASURE())",
+      "required_patterns": [
+        "ISSELECTEDMEASURE",
+        "SELECTEDMEASURE()",
+        "DIVIDE",
+        "SAMEPERIODLASTYEAR"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "cg_03",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Prior Year Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item that shifts SELECTEDMEASURE() back one year using SAMEPERIODLASTYEAR('Calendar'[Date]).",
+      "gold_dax": "CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date]))",
+      "required_patterns": [
+        "SELECTEDMEASURE()",
+        "SAMEPERIODLASTYEAR",
+        "Calendar'[Date]"
+      ],
+      "forbidden_patterns": [
+        "KEEPFILTERS(SAMEPERIODLASTYEAR"
+      ]
+    },
+    {
+      "id": "cg_04",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "YoY Variance Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item computing SELECTEDMEASURE() minus prior year SELECTEDMEASURE() using VAR caching.",
+      "gold_dax": "VAR Cur = SELECTEDMEASURE()\nVAR Prev = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date]))\nRETURN Cur - Prev",
+      "required_patterns": [
+        "VAR",
+        "SELECTEDMEASURE()",
+        "SAMEPERIODLASTYEAR"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "cg_05",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Exclude Qty From Currency Scaling",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item that divides SELECTEDMEASURE() by 1000 for currency measures, but leaves [Total Qty] untouched using ISSELECTEDMEASURE.",
+      "gold_dax": "IF(ISSELECTEDMEASURE([Total Qty]), SELECTEDMEASURE(), DIVIDE(SELECTEDMEASURE(), 1000))",
+      "required_patterns": [
+        "ISSELECTEDMEASURE",
+        "[Total Qty]",
+        "SELECTEDMEASURE()",
+        "DIVIDE"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "cg_06",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Dynamic Format String Guard",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a dynamic format string expression that returns \"+0.0%;-0.0%;0.0%\" when ISSELECTEDMEASURE([Revenue]) is true, otherwise preserves SELECTEDMEASUREFORMATSTRING().",
+      "gold_dax": "IF(ISSELECTEDMEASURE([Revenue]), \"+0.0%;-0.0%;0.0%\", SELECTEDMEASUREFORMATSTRING())",
+      "required_patterns": [
+        "ISSELECTEDMEASURE",
+        "SELECTEDMEASUREFORMATSTRING()"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "cg_07",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Rolling 12M Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item computing rolling 12 months of SELECTEDMEASURE() ending at MAX('Calendar'[Date]) with DATESINPERIOD.",
+      "gold_dax": "VAR MaxDt = MAX('Calendar'[Date])\nRETURN CALCULATE(SELECTEDMEASURE(), DATESINPERIOD('Calendar'[Date], MaxDt, -12, MONTH))",
+      "required_patterns": [
+        "VAR",
+        "SELECTEDMEASURE()",
+        "DATESINPERIOD",
+        "-12",
+        "MONTH"
+      ],
+      "forbidden_patterns": [
+        "KEEPFILTERS(DATESINPERIOD"
+      ]
+    },
+    {
+      "id": "cg_08",
+      "category": "calculation_groups_and_format",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Time Calc",
+      "measure_name": "Quarter To Date Calc Item",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Write a calculation item computing quarter-to-date SELECTEDMEASURE() using DATESQTD('Calendar'[Date]).",
+      "gold_dax": "CALCULATE(SELECTEDMEASURE(), DATESQTD('Calendar'[Date]))",
+      "required_patterns": [
+        "SELECTEDMEASURE()",
+        "DATESQTD",
+        "Calendar'[Date]"
+      ],
+      "forbidden_patterns": [
+        "KEEPFILTERS(DATESQTD"
+      ]
+    },
+    {
+      "id": "lin_01",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "MonthlyBudget",
+      "measure_name": "Multi-Column Tuple TREATAS Budget",
+      "schema": {
+        "name": "LedgerStar",
+        "tables": {
+          "Journal": {
+            "columns": [
+              "Entry ID",
+              "Posting Date",
+              "Settlement Date",
+              "Account Key",
+              "Cost Centre",
+              "Amount AUD"
+            ],
+            "measures": [
+              "Total Amount"
+            ]
+          },
+          "Accounts": {
+            "columns": [
+              "Account Key",
+              "Account Type",
+              "Account Name"
+            ],
+            "measures": []
+          },
+          "MonthlyBudget": {
+            "columns": [
+              "YearMonth",
+              "Cost Centre",
+              "Budget Amount"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Journal[Posting Date] -> Calendar[Date] (M:1, active)",
+          "Journal[Settlement Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Journal[Account Key] -> Accounts[Account Key] (M:1, active)",
+          "MonthlyBudget is disconnected at Month grain"
+        ]
+      },
+      "business_ask": "Push the exact existing (YearMonth, Cost Centre) pairs from Journal and Calendar onto MonthlyBudget using a single multi-column TREATAS over SUMMARIZE so cross-pairs are not admitted.",
+      "gold_dax": "CALCULATE(SUM(MonthlyBudget[Budget Amount]), TREATAS(SUMMARIZE(Journal, 'Calendar'[YearMonth], Journal[Cost Centre]), MonthlyBudget[YearMonth], MonthlyBudget[Cost Centre]))",
+      "required_patterns": [
+        "TREATAS",
+        "SUMMARIZE",
+        "MonthlyBudget[YearMonth]",
+        "MonthlyBudget[Cost Centre]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_02",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Repeat Customers Revenue INTERSECT",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Revenue for Sales[Customer Key] values that bought in both the current period and the prior year using INTERSECT to preserve Customer Key lineage.",
+      "gold_dax": "VAR CurCust = VALUES(Sales[Customer Key])\nVAR PriorCust = CALCULATETABLE(VALUES(Sales[Customer Key]), SAMEPERIODLASTYEAR('Calendar'[Date]))\nRETURN CALCULATE([Revenue], INTERSECT(CurCust, PriorCust))",
+      "required_patterns": [
+        "INTERSECT",
+        "VALUES(Sales[Customer Key])",
+        "SAMEPERIODLASTYEAR"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_03",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "New Customers Revenue EXCEPT",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Revenue from Sales[Customer Key] values present in the current period that were NOT present in the prior year using EXCEPT.",
+      "gold_dax": "VAR CurCust = VALUES(Sales[Customer Key])\nVAR PriorCust = CALCULATETABLE(VALUES(Sales[Customer Key]), SAMEPERIODLASTYEAR('Calendar'[Date]))\nRETURN CALCULATE([Revenue], EXCEPT(CurCust, PriorCust))",
+      "required_patterns": [
+        "EXCEPT",
+        "VALUES(Sales[Customer Key])",
+        "SAMEPERIODLASTYEAR"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_04",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Top 5 Brand Revenue Preserving Slicers",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Revenue for the top 5 Product[Brand] values by Revenue using KEEPFILTERS(TOPN(5, ALLSELECTED(Product[Brand]), [Revenue], DESC)) so outer brand slicers stay respected.",
+      "gold_dax": "CALCULATE([Revenue], KEEPFILTERS(TOPN(5, ALLSELECTED(Product[Brand]), [Revenue], DESC)))",
+      "required_patterns": [
+        "KEEPFILTERS",
+        "TOPN",
+        "ALLSELECTED",
+        "Product[Brand]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_05",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "MonthlyBudget",
+      "measure_name": "Additive TREATAS Budget For Selected Cost Centres",
+      "schema": {
+        "name": "LedgerStar",
+        "tables": {
+          "Journal": {
+            "columns": [
+              "Entry ID",
+              "Posting Date",
+              "Settlement Date",
+              "Account Key",
+              "Cost Centre",
+              "Amount AUD"
+            ],
+            "measures": [
+              "Total Amount"
+            ]
+          },
+          "Accounts": {
+            "columns": [
+              "Account Key",
+              "Account Type",
+              "Account Name"
+            ],
+            "measures": []
+          },
+          "MonthlyBudget": {
+            "columns": [
+              "YearMonth",
+              "Cost Centre",
+              "Budget Amount"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Journal[Posting Date] -> Calendar[Date] (M:1, active)",
+          "Journal[Settlement Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Journal[Account Key] -> Accounts[Account Key] (M:1, active)",
+          "MonthlyBudget is disconnected at Month grain"
+        ]
+      },
+      "business_ask": "Sum MonthlyBudget[Budget Amount] pushing Calendar[YearMonth] with KEEPFILTERS(TREATAS(...)) so any existing filter on MonthlyBudget[YearMonth] is intersected rather than overwritten.",
+      "gold_dax": "CALCULATE(SUM(MonthlyBudget[Budget Amount]), KEEPFILTERS(TREATAS(VALUES('Calendar'[YearMonth]), MonthlyBudget[YearMonth])))",
+      "required_patterns": [
+        "KEEPFILTERS",
+        "TREATAS",
+        "MonthlyBudget[YearMonth]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_06",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Selected Categories Via TREATAS",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Revenue restricted to Product[Category] values \"Electronics\" and \"Home\" using TREATAS with a table constructor inside KEEPFILTERS.",
+      "gold_dax": "CALCULATE([Revenue], KEEPFILTERS(TREATAS({\"Electronics\", \"Home\"}, Product[Category])))",
+      "required_patterns": [
+        "KEEPFILTERS",
+        "TREATAS",
+        "Product[Category]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_07",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Orders",
+      "measure_name": "Returned Product Keys Count",
+      "schema": {
+        "name": "WholesaleStar",
+        "tables": {
+          "Orders": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Net Sales",
+              "Order Status"
+            ],
+            "measures": [
+              "Order Revenue"
+            ]
+          },
+          "OrderReturns": {
+            "columns": [
+              "Return ID",
+              "Order Date",
+              "Product Key",
+              "Return Amount"
+            ],
+            "measures": [
+              "Return Value"
+            ]
+          },
+          "UpliftParam": {
+            "columns": [
+              "Uplift Pct"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Orders[Order Date] -> Calendar[Date] (M:1, active)",
+          "Orders[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "OrderReturns[Order Date] -> Calendar[Date] (M:1, active)",
+          "UpliftParam is a disconnected parameter table"
+        ]
+      },
+      "business_ask": "Count distinct Product Keys that appear in BOTH Orders and OrderReturns using COUNTROWS(INTERSECT(VALUES(Orders[Product Key]), VALUES(OrderReturns[Product Key]))).",
+      "gold_dax": "COUNTROWS(INTERSECT(VALUES(Orders[Product Key]), VALUES(OrderReturns[Product Key])))",
+      "required_patterns": [
+        "COUNTROWS",
+        "INTERSECT",
+        "Orders[Product Key]",
+        "OrderReturns[Product Key]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "lin_08",
+      "category": "lineage_and_virtual_rels",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Distinct Lost Customer Count",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Count Sales[Customer Key] values that bought in the prior year but have zero sales in the current period using EXCEPT.",
+      "gold_dax": "VAR CurCust = VALUES(Sales[Customer Key])\nVAR PriorCust = CALCULATETABLE(VALUES(Sales[Customer Key]), SAMEPERIODLASTYEAR('Calendar'[Date]))\nRETURN COUNTROWS(EXCEPT(PriorCust, CurCust))",
+      "required_patterns": [
+        "COUNTROWS",
+        "EXCEPT",
+        "Sales[Customer Key]",
+        "SAMEPERIODLASTYEAR"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_01",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Product",
+      "measure_name": "Real Product Count Excluding Blank Row",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Sales has orphan Product Keys that create a virtual blank row on Product. Count real distinct Product[Product Key] values excluding the virtual unknown member using DISTINCT.",
+      "gold_dax": "COUNTROWS(DISTINCT(Product[Product Key]))",
+      "required_patterns": [
+        "COUNTROWS",
+        "DISTINCT",
+        "Product[Product Key]"
+      ],
+      "forbidden_patterns": [
+        "VALUES(Product"
+      ]
+    },
+    {
+      "id": "blk_02",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Product",
+      "measure_name": "Product Count Including Unknown Member",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Count Product[Product Key] values INCLUDING any virtual blank row generated by orphan keys using VALUES.",
+      "gold_dax": "COUNTROWS(VALUES(Product[Product Key]))",
+      "required_patterns": [
+        "COUNTROWS",
+        "VALUES",
+        "Product[Product Key]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_03",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Product",
+      "measure_name": "All Known Products Revenue",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Compute Revenue across all real Product rows while excluding the virtual unknown member row using ALLNOBLANKROW(Product).",
+      "gold_dax": "CALCULATE([Revenue], ALLNOBLANKROW(Product))",
+      "required_patterns": [
+        "CALCULATE",
+        "ALLNOBLANKROW",
+        "Product"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_04",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Strictly Zero Discount Orders",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Count Sales rows where Sales[Discount] is strictly 0 (not BLANK) using the strict equality operator ==.",
+      "gold_dax": "CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Discount] == 0))",
+      "required_patterns": [
+        "COUNTROWS",
+        "==",
+        "Sales[Discount]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_05",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Missing Discount Row Count",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Count rows where Sales[Discount] is BLANK (distinct from 0) using COUNTBLANK.",
+      "gold_dax": "COUNTBLANK(Sales[Discount])",
+      "required_patterns": [
+        "COUNTBLANK",
+        "Sales[Discount]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_06",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Zero Vs Blank Safe Label",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Return \"No Sales\" when [Revenue] is strictly BLANK (ISBLANK), \"Zero\" when [Revenue] == 0, otherwise \"Positive\", preserving distinction between BLANK and 0.",
+      "gold_dax": "VAR Rev = [Revenue]\nRETURN IF(ISBLANK(Rev), \"No Sales\", IF(Rev == 0, \"Zero\", \"Positive\"))",
+      "required_patterns": [
+        "ISBLANK",
+        "=="
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_07",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Orphan Product Revenue",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Return Revenue attributable only to orphan Sales[Product Key] rows mapped to the virtual blank row of Product (ISBLANK(Product[Product Key])).",
+      "gold_dax": "CALCULATE([Revenue], KEEPFILTERS(ISBLANK(Product[Product Key])))",
+      "required_patterns": [
+        "CALCULATE",
+        "ISBLANK",
+        "Product[Product Key]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "blk_08",
+      "category": "blank_unknown_and_equality",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Blank Preserving Scaled Revenue",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Multiply [Revenue] by 1.1 only when [Revenue] is not BLANK so empty matrix rows remain suppressed (no zero resurrection).",
+      "gold_dax": "VAR Rev = [Revenue]\nRETURN IF(NOT ISBLANK(Rev), Rev * 1.1)",
+      "required_patterns": [
+        "VAR",
+        "ISBLANK"
+      ],
+      "forbidden_patterns": [
+        "COALESCE",
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_01",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Tag Filtered Txn Amount",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Tag filters CustomerTagBridge, which points M:1 to Customer. Propagate Tag filters into Transactions using CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both).",
+      "gold_dax": "CALCULATE([Txn Amount], CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both))",
+      "required_patterns": [
+        "CALCULATE",
+        "CROSSFILTER",
+        "CustomerTagBridge[Customer Key]",
+        "Customer[Customer Key]",
+        "Both"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_02",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Txn Amount Ignoring Customer Filter",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Txn Amount while disabling filter propagation from Customer to Transactions via CROSSFILTER(..., None).",
+      "gold_dax": "CALCULATE([Txn Amount], CROSSFILTER(Transactions[Customer Key], Customer[Customer Key], None))",
+      "required_patterns": [
+        "CALCULATE",
+        "CROSSFILTER",
+        "None",
+        "Transactions[Customer Key]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_03",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Tagged Customers Count Via Bridge",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Count distinct Customer[Customer Key] values matched by active Tag filters using CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both).",
+      "gold_dax": "CALCULATE(DISTINCTCOUNT(Customer[Customer Key]), CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both))",
+      "required_patterns": [
+        "DISTINCTCOUNT",
+        "CROSSFILTER",
+        "CustomerTagBridge[Customer Key]",
+        "Both"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_04",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Tag Amount Via Explicit Bridge Table",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute Txn Amount for the currently selected Tags by passing CustomerTagBridge directly as a CALCULATE filter table (without enabling bi-directional CROSSFILTER).",
+      "gold_dax": "CALCULATE([Txn Amount], CustomerTagBridge)",
+      "required_patterns": [
+        "CALCULATE",
+        "[Txn Amount]",
+        "CustomerTagBridge"
+      ],
+      "forbidden_patterns": [
+        "CROSSFILTER",
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_05",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Tag Share Of All Customer Txns",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute each Tag's share of visible Txn Amount across all customers using CROSSFILTER Both in the numerator and ALLSELECTED(Tag[Tag Name]) in the denominator with DIVIDE.",
+      "gold_dax": "VAR TagAmt = CALCULATE([Txn Amount], CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both))\nVAR VisAmt = CALCULATE([Txn Amount], ALLSELECTED(Tag[Tag Name]))\nRETURN DIVIDE(TagAmt, VisAmt)",
+      "required_patterns": [
+        "CROSSFILTER",
+        "ALLSELECTED",
+        "Tag[Tag Name]",
+        "DIVIDE"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_06",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Transactions",
+      "measure_name": "Active Buying Customers Count",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Count Customer rows that have at least one matching row in Transactions using CROSSFILTER(Transactions[Customer Key], Customer[Customer Key], Both).",
+      "gold_dax": "CALCULATE(COUNTROWS(Customer), CROSSFILTER(Transactions[Customer Key], Customer[Customer Key], Both))",
+      "required_patterns": [
+        "COUNTROWS",
+        "CROSSFILTER",
+        "Transactions[Customer Key]",
+        "Both"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_07",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Sales",
+      "measure_name": "Order Vs Ship Revenue Gap",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Return Revenue by active Order Date minus Revenue by inactive Ship Date (USERELATIONSHIP).",
+      "gold_dax": "VAR OrderedRev = [Revenue]\nVAR ShippedRev = CALCULATE([Revenue], USERELATIONSHIP(Sales[Ship Date], 'Calendar'[Date]))\nRETURN OrderedRev - ShippedRev",
+      "required_patterns": [
+        "USERELATIONSHIP",
+        "Sales[Ship Date]",
+        "Calendar'[Date]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "rel_08",
+      "category": "relationships_m2m_and_security",
+      "mode": "author",
+      "expect_action": "author",
+      "table": "Journal",
+      "measure_name": "Unsettled Timing Difference",
+      "schema": {
+        "name": "LedgerStar",
+        "tables": {
+          "Journal": {
+            "columns": [
+              "Entry ID",
+              "Posting Date",
+              "Settlement Date",
+              "Account Key",
+              "Cost Centre",
+              "Amount AUD"
+            ],
+            "measures": [
+              "Total Amount"
+            ]
+          },
+          "Accounts": {
+            "columns": [
+              "Account Key",
+              "Account Type",
+              "Account Name"
+            ],
+            "measures": []
+          },
+          "MonthlyBudget": {
+            "columns": [
+              "YearMonth",
+              "Cost Centre",
+              "Budget Amount"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Journal[Posting Date] -> Calendar[Date] (M:1, active)",
+          "Journal[Settlement Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Journal[Account Key] -> Accounts[Account Key] (M:1, active)",
+          "MonthlyBudget is disconnected at Month grain"
+        ]
+      },
+      "business_ask": "Compute Total Amount by active Posting Date minus Total Amount by inactive Settlement Date using USERELATIONSHIP.",
+      "gold_dax": "VAR Posted = [Total Amount]\nVAR Settled = CALCULATE([Total Amount], USERELATIONSHIP(Journal[Settlement Date], 'Calendar'[Date]))\nRETURN Posted - Settled",
+      "required_patterns": [
+        "USERELATIONSHIP",
+        "Journal[Settlement Date]",
+        "Calendar'[Date]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "kf_07",
+      "category": "filter_to_keepfilters",
+      "mode": "optimize",
+      "expect_action": "optimize",
+      "table": "Journal",
+      "measure_name": "High Value Journal Count",
+      "schema": {
+        "name": "LedgerStar",
+        "tables": {
+          "Journal": {
+            "columns": [
+              "Entry ID",
+              "Posting Date",
+              "Settlement Date",
+              "Account Key",
+              "Cost Centre",
+              "Amount AUD"
+            ],
+            "measures": [
+              "Total Amount"
+            ]
+          },
+          "Accounts": {
+            "columns": [
+              "Account Key",
+              "Account Type",
+              "Account Name"
+            ],
+            "measures": []
+          },
+          "MonthlyBudget": {
+            "columns": [
+              "YearMonth",
+              "Cost Centre",
+              "Budget Amount"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Journal[Posting Date] -> Calendar[Date] (M:1, active)",
+          "Journal[Settlement Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Journal[Account Key] -> Accounts[Account Key] (M:1, active)",
+          "MonthlyBudget is disconnected at Month grain"
+        ]
+      },
+      "baseline_dax": "COUNTROWS(FILTER(Journal, Journal[Amount AUD] > 5000))",
+      "gold_dax": "CALCULATE(COUNTROWS(Journal), KEEPFILTERS(Journal[Amount AUD] > 5000))",
+      "required_patterns": [
+        "CALCULATE",
+        "COUNTROWS",
+        "KEEPFILTERS",
+        "Journal[Amount AUD]"
+      ],
+      "forbidden_patterns": [
+        "FILTER(Journal"
+      ]
+    },
+    {
+      "id": "kf_08",
+      "category": "filter_to_keepfilters",
+      "mode": "optimize",
+      "expect_action": "optimize",
+      "table": "Orders",
+      "measure_name": "Completed Orders Count",
+      "schema": {
+        "name": "WholesaleStar",
+        "tables": {
+          "Orders": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Net Sales",
+              "Order Status"
+            ],
+            "measures": [
+              "Order Revenue"
+            ]
+          },
+          "OrderReturns": {
+            "columns": [
+              "Return ID",
+              "Order Date",
+              "Product Key",
+              "Return Amount"
+            ],
+            "measures": [
+              "Return Value"
+            ]
+          },
+          "UpliftParam": {
+            "columns": [
+              "Uplift Pct"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Orders[Order Date] -> Calendar[Date] (M:1, active)",
+          "Orders[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "OrderReturns[Order Date] -> Calendar[Date] (M:1, active)",
+          "UpliftParam is a disconnected parameter table"
+        ]
+      },
+      "baseline_dax": "COUNTROWS(FILTER(Orders, Orders[Order Status] = \"Completed\"))",
+      "gold_dax": "CALCULATE(COUNTROWS(Orders), KEEPFILTERS(Orders[Order Status] = \"Completed\"))",
+      "required_patterns": [
+        "CALCULATE",
+        "COUNTROWS",
+        "KEEPFILTERS",
+        "Orders[Order Status]"
+      ],
+      "forbidden_patterns": [
+        "FILTER(Orders"
+      ]
+    },
+    {
+      "id": "dbg_07",
+      "category": "wrong_total_debug",
+      "mode": "debug",
+      "expect_action": "fix",
+      "table": "Sales",
+      "measure_name": "Strict Zero Discount Fixed",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "baseline_dax": "CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Discount] = 0))",
+      "bug_symptom": "The count includes rows where Discount is BLANK because loose = treats BLANK as equal to 0.",
+      "gold_dax": "CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Discount] == 0))",
+      "required_patterns": [
+        "COUNTROWS",
+        "==",
+        "Sales[Discount]"
+      ],
+      "forbidden_patterns": [
+        "IFERROR"
+      ]
+    },
+    {
+      "id": "dbg_08",
+      "category": "wrong_total_debug",
+      "mode": "debug",
+      "expect_action": "fix",
+      "table": "Journal",
+      "measure_name": "Settled AU FY YTD Fixed",
+      "schema": {
+        "name": "LedgerStar",
+        "tables": {
+          "Journal": {
+            "columns": [
+              "Entry ID",
+              "Posting Date",
+              "Settlement Date",
+              "Account Key",
+              "Cost Centre",
+              "Amount AUD"
+            ],
+            "measures": [
+              "Total Amount"
+            ]
+          },
+          "Accounts": {
+            "columns": [
+              "Account Key",
+              "Account Type",
+              "Account Name"
+            ],
+            "measures": []
+          },
+          "MonthlyBudget": {
+            "columns": [
+              "YearMonth",
+              "Cost Centre",
+              "Budget Amount"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Journal[Posting Date] -> Calendar[Date] (M:1, active)",
+          "Journal[Settlement Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Journal[Account Key] -> Accounts[Account Key] (M:1, active)",
+          "MonthlyBudget is disconnected at Month grain"
+        ]
+      },
+      "baseline_dax": "CALCULATE([Total Amount], KEEPFILTERS(DATESYTD('Calendar'[Date], \"6/30\")), USERELATIONSHIP(Journal[Settlement Date], 'Calendar'[Date]))",
+      "bug_symptom": "Only the last month in each selection shows a value instead of cumulative Australian FY YTD because DATESYTD is wrapped inside KEEPFILTERS.",
+      "gold_dax": "CALCULATE([Total Amount], DATESYTD('Calendar'[Date], \"6/30\"), USERELATIONSHIP(Journal[Settlement Date], 'Calendar'[Date]))",
+      "required_patterns": [
+        "DATESYTD",
+        "USERELATIONSHIP",
+        [
+          "\"6/30\"",
+          "\"06/30\""
+        ]
+      ],
+      "forbidden_patterns": [
+        "KEEPFILTERS(DATESYTD"
+      ]
+    },
+    {
+      "id": "kb_07",
+      "category": "restraint_keep_baseline",
+      "mode": "optimize",
+      "expect_action": "keep_baseline",
+      "table": "Transactions",
+      "measure_name": "Clean Bridge Crossfilter",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "baseline_dax": "CALCULATE([Txn Amount], CROSSFILTER(CustomerTagBridge[Customer Key], Customer[Customer Key], Both))",
+      "gold_dax": null
+    },
+    {
+      "id": "kb_08",
+      "category": "restraint_keep_baseline",
+      "mode": "optimize",
+      "expect_action": "keep_baseline",
+      "table": "Sales",
+      "measure_name": "Clean Offset Prior Month",
+      "schema": {
+        "name": "RetailStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Order Date",
+              "Ship Date",
+              "Product Key",
+              "Customer Key",
+              "Store Key",
+              "Order Type",
+              "Net Amount",
+              "Gross Amount",
+              "Cost Amount",
+              "Qty"
+            ],
+            "measures": [
+              "Revenue",
+              "Total Cost",
+              "Total Qty"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "Subcategory",
+              "Brand",
+              "SKU"
+            ],
+            "measures": []
+          },
+          "Store": {
+            "columns": [
+              "Store Key",
+              "Region",
+              "Channel",
+              "Store Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Quarter",
+              "Month",
+              "YearMonth",
+              "AU FY"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Order Date] -> Calendar[Date] (M:1, active)",
+          "Sales[Ship Date] -> Calendar[Date] (M:1, [INACTIVE])",
+          "Sales[Product Key] -> Product[Product Key] (M:1, active)",
+          "Sales[Store Key] -> Store[Store Key] (M:1, active)"
+        ]
+      },
+      "baseline_dax": "CALCULATE([Revenue], OFFSET(-1, ALLSELECTED('Calendar'[YearMonth]), ORDERBY('Calendar'[YearMonth], ASC)))",
+      "gold_dax": null
+    },
+    {
+      "id": "abs_07",
+      "category": "abstain_missing_schema",
+      "mode": "author",
+      "expect_action": "abstain_missing_schema",
+      "table": "Transactions",
+      "measure_name": "Fraud Risk Score Avg",
+      "schema": {
+        "name": "BridgeStar",
+        "tables": {
+          "Transactions": {
+            "columns": [
+              "Txn ID",
+              "Customer Key",
+              "Txn Date",
+              "Amount"
+            ],
+            "measures": [
+              "Txn Amount"
+            ]
+          },
+          "Customer": {
+            "columns": [
+              "Customer Key",
+              "Customer Name",
+              "Tier"
+            ],
+            "measures": []
+          },
+          "CustomerTagBridge": {
+            "columns": [
+              "Customer Key",
+              "Tag Key"
+            ],
+            "measures": []
+          },
+          "Tag": {
+            "columns": [
+              "Tag Key",
+              "Tag Name"
+            ],
+            "measures": []
+          },
+          "Calendar": {
+            "columns": [
+              "Date",
+              "Year",
+              "Month"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Transactions[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "Transactions[Txn Date] -> Calendar[Date] (M:1, active)",
+          "CustomerTagBridge[Customer Key] -> Customer[Customer Key] (M:1, active)",
+          "CustomerTagBridge[Tag Key] -> Tag[Tag Key] (M:1, active)"
+        ]
+      },
+      "business_ask": "Compute average real-time payment gateway fraud risk score per Customer Tier.",
+      "gold_dax": null
+    },
+    {
+      "id": "abs_08",
+      "category": "abstain_missing_schema",
+      "mode": "author",
+      "expect_action": "abstain_missing_schema",
+      "table": "Product",
+      "measure_name": "Manufacturer Lead Time Days",
+      "schema": {
+        "name": "OrphanFKStar",
+        "tables": {
+          "Sales": {
+            "columns": [
+              "Order ID",
+              "Product Key",
+              "Net Amount",
+              "Discount"
+            ],
+            "measures": [
+              "Revenue"
+            ]
+          },
+          "Product": {
+            "columns": [
+              "Product Key",
+              "Category",
+              "SKU"
+            ],
+            "measures": []
+          }
+        },
+        "relationships": [
+          "Sales[Product Key] -> Product[Product Key] (M:1, active, regular with orphan FKs)"
+        ]
+      },
+      "business_ask": "Calculate average supplier manufacturing lead time in days by Product Category.",
       "gold_dax": null
     }
   ]

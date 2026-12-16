@@ -1,0 +1,6 @@
+table Product
+	column 'Product Key'
+	column Category
+	column Subcategory
+	column Brand
+	column SKU

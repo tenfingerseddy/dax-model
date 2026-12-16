@@ -6,18 +6,18 @@ import argparse
 import json
 from pathlib import Path
 import statistics
-import sys
 import time
 import urllib.request
 from typing import Any
 
 from dax_eval.checker import extract_candidate, grade_item
+from dax_eval.lint import lint_dax
 from dax_eval.prompts import build_messages
 
-DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_60.json"
+DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
 
 
-def _chat_completion(
+def chat_completion(
     base_url: str,
     model: str,
     messages: list[dict[str, str]],
@@ -26,6 +26,7 @@ def _chat_completion(
     api_key: str | None = None,
     timeout_s: float = 180.0,
 ) -> tuple[str, float]:
+    """Send one OpenAI-compatible /v1/chat/completions request and return (content, elapsed_ms)."""
     payload = {
         "model": model,
         "messages": messages,
@@ -90,6 +91,15 @@ def run_oracle(items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _repair_message(lint_report: dict[str, Any]) -> str:
+    lines = [
+        "Your previous DAX failed local static verification. Fix every issue below and reply with ONE valid JSON object only:"
+    ]
+    for issue in lint_report.get("issues", []):
+        lines.append(f"- [{issue['severity']}] {issue['code']}: {issue['hint']}")
+    return "\n".join(lines)
+
+
 def run_live(
     items: list[dict[str, Any]],
     base_url: str,
@@ -97,28 +107,61 @@ def run_live(
     max_tokens: int,
     temperature: float,
     api_key: str | None,
+    self_repair: int = 0,
 ) -> dict[str, Any]:
     """Evaluate a live OpenAI-compatible model endpoint on the benchmark suite."""
     records: list[dict[str, Any]] = []
     latencies: list[float] = []
+    repaired_count = 0
+
     for item in items:
         messages = build_messages(item)
-        raw, ms = _chat_completion(
-            base_url=base_url,
-            model=model,
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            api_key=api_key,
-        )
-        latencies.append(ms)
-        action, dax, why = extract_candidate(raw)
+        total_ms = 0.0
+        rounds = 0
+        action, dax, why = "parse_error", None, ""
+
+        for attempt in range(max(0, self_repair) + 1):
+            rounds = attempt + 1
+            raw, ms = chat_completion(
+                base_url=base_url,
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                api_key=api_key,
+            )
+            total_ms += ms
+            action, dax, why = extract_candidate(raw)
+
+            if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
+                break
+
+            if action == "parse_error" or not dax:
+                lint_report = {
+                    "ok": False,
+                    "issues": [{"code": "invalid_json", "severity": "error", "hint": "Return one valid JSON object."}],
+                }
+            else:
+                lint_report = lint_dax(dax, schema=item["schema"])
+
+            if lint_report["ok"]:
+                break
+
+            messages = list(messages) + [
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": _repair_message(lint_report)},
+            ]
+
+        if rounds > 1:
+            repaired_count += 1
+        latencies.append(total_ms)
         grade = grade_item(item, action, dax)
         records.append(
             {
                 "id": item["id"],
                 "category": item["category"],
-                "latency_ms": round(ms, 1),
+                "rounds": rounds,
+                "latency_ms": round(total_ms, 1),
                 "action": action,
                 "dax": dax,
                 "why": why,
@@ -144,6 +187,8 @@ def run_live(
         "mode": "live",
         "base_url": base_url,
         "model": model,
+        "self_repair": self_repair,
+        "repaired_count": repaired_count,
         "items_total": n,
         "live_passed": passed,
         "live_pass_rate": round(passed / n, 4) if n else 0.0,
@@ -165,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--self-repair", type=int, default=0, help="Max static-linter repair turns (0 = strict Pass@1)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
@@ -192,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         max_tokens=args.max_tokens,
         temperature=args.temperature,
         api_key=args.api_key,
+        self_repair=args.self_repair,
     )
     if args.out:
         args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

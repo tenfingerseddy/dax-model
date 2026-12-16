@@ -1,0 +1,29 @@
+table Journal
+	column 'Entry ID'
+	column 'Posting Date'
+	column 'Settlement Date'
+	column 'Account Key'
+	column 'Cost Centre'
+	column 'Amount AUD'
+
+	measure 'Total Amount' = SUM(Journal[Amount AUD])
+		formatString: $#,0
+
+	measure 'Settled AU FY YTD' = ```
+			CALCULATE(
+			    [Total Amount],
+			    DATESYTD('Calendar'[Date], "6/30"),
+			    USERELATIONSHIP(Journal[Settlement Date], 'Calendar'[Date])
+			)
+			```
+		formatString: $#,0
+
+	measure 'Budget Variance' =
+			VAR BudgetAmt =
+			    CALCULATE(
+			        SUM(MonthlyBudget[Budget Amount]),
+			        TREATAS(VALUES('Calendar'[YearMonth]), MonthlyBudget[YearMonth])
+			    )
+			RETURN
+			    [Total Amount] - BudgetAmt
+		formatString: $#,0
