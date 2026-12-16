@@ -14,7 +14,7 @@ from typing import Any
 from dax_eval.checker import extract_candidate, grade_item
 from dax_eval.prompts import build_messages
 
-DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_24.json"
+DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_60.json"
 
 
 def _chat_completion(

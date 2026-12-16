@@ -15,7 +15,7 @@ Power BI developers, Microsoft Fabric engineers, and BI consultants who want pri
 1. **Two clean-room Apache-2.0 GGUF artifacts (hosted on Hugging Face and GitHub Releases, never in Git):**
    - **Flagship (`77 MiB` LoRA):** `qwen4_35b_dax_l3_v3_rl.gguf` on `unsloth/Qwen4-35B-A3B-GGUF` (`49 -> 92/100` Level-1, `24 -> 48/60` Level-2 enterprise, `55 -> 80/300` strict and `183/300` live worlds on untouched Sealed-300 with `0/300` cutoffs; runs at `8.29 tok/s` on 4-core CPU with `UD-IQ4_XS`).
    - **2-core starter (`2.33 GiB` standalone):** `qwen3_4b_dax_rl_champion_Q4_K_M.gguf` (`43 -> 71/100` Pass@1, `80/100` with syntax check; runs at `4.89 tok/s` and `4.45 GiB` RAM on 2-core CPU).
-2. **Reproducible local eval harness (`dax_eval/` + `./eval.sh`):** Zero-dependency Python checker, prompt templates, self-contained 24-item real-world DAX benchmark (`benchmarks/dax_bench_24.json`), oracle sanity mode, and live `--base-url` OpenAI-compatible evaluation mode.
+2. **Reproducible local eval harness (`dax_eval/` + `./eval.sh`):** Zero-dependency Python checker, prompt templates, self-contained 60-item real-world DAX benchmark (`benchmarks/dax_bench_60.json` across 10 categories), oracle sanity mode, live `--base-url` OpenAI-compatible evaluation mode, and Ollama `Modelfile` templates.
 3. **2-minute quickstart and honest model card (`README.md` + `MODEL_CARD.md`):** Plain-English setup for `llama.cpp`, exact SHA-256 hashes, certified L1/L2/L3 scoreboards, and known ceilings.
 
 ## 4. Out of scope (for now)

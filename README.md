@@ -39,6 +39,21 @@ llama-server \
   -c 8192 -fa on --port 8080
 ```
 
+### Option C: Run with Ollama
+
+If you already use Ollama, create a local model with the bundled Modelfiles:
+
+```bash
+# 2.33 GiB standalone starter
+ollama create dax-model-4b -f ollama/Modelfile.qwen3-4b
+
+# Or flagship 77 MiB LoRA on Qwen4-35B-A3B
+ollama create dax-model-35b -f ollama/Modelfile.qwen4-35b-lora
+
+# Benchmark it via Ollama's OpenAI-compatible API
+DAX_EVAL_BASE_URL=http://127.0.0.1:11434 DAX_EVAL_MODEL=dax-model-4b ./eval.sh
+```
+
 ### Send a DAX request
 
 ```bash
@@ -59,7 +74,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests.
 
 ```bash
-# 1. Offline hygiene, unit tests, and 24-item oracle benchmark check (< 2 seconds)
+# 1. Offline hygiene, unit tests, and 60-item oracle benchmark check (< 2 seconds)
 ./eval.sh
 
 # 2. Evaluate any live local llama-server, Ollama, or OpenAI-compatible endpoint
@@ -75,14 +90,18 @@ python3 -m dax_eval.runner \
 
 ## What the benchmark checks
 
-`benchmarks/dax_bench_24.json` tests 24 real Power BI and Fabric patterns across 6 groups:
+`benchmarks/dax_bench_60.json` tests 60 real Power BI and Fabric patterns across 10 groups (6 items each):
 
-1. `filter_to_keepfilters`: replacing full-table `FILTER` with `KEEPFILTERS` while preserving slicers.
-2. `callback_and_perf`: removing `SUMX(..., IF(...))` callbacks, `IFERROR`, inline `SUMMARIZE` aggregates, and repeated `CALCULATE` calls.
-3. `time_intel_au_fy`: Australian July-June FY (`"6/30"`), `DATESINPERIOD`, and `USERELATIONSHIP` on inactive dates.
-4. `enterprise_authoring`: `ALLSELECTED` visual shares, disconnected `TREATAS` budgets, `SELECTEDVALUE` parameters, and semi-additive snapshots.
-5. `wrong_total_debug`: catching scalar `VAR` inside `CALCULATE`, averaged ratios, `ALL(Fact)` slicer wipes, and `KEEPFILTERS(SAMEPERIODLASTYEAR(...))`.
-6. `restraint_and_abstain`: leaving already-optimal DAX alone (including legal two-column `FILTER`) and abstaining when required columns do not exist in the schema.
+1. `filter_to_keepfilters`: replacing full-table `FILTER` and `COUNTROWS(FILTER(...))` with `KEEPFILTERS` while preserving slicers.
+2. `callback_and_iterators`: removing `SUMX`/`AVERAGEX`/`MAXX` `IF`/`SWITCH` callbacks and inline `SUMMARIZE` aggregates.
+3. `iferror_and_var_caching`: replacing `IFERROR` with `DIVIDE`, hoisting repeated time-intelligence `CALCULATE` calls into `VAR`, and removing `ALL(Fact)` slicer wipes.
+4. `time_intel_au_fy`: Australian July-June FY (`"6/30"`), rolling 12M and 28D `DATESINPERIOD`, and `USERELATIONSHIP` on inactive dates.
+5. `enterprise_authoring`: `ALLSELECTED` visual shares, disconnected `TREATAS` budgets, `SELECTEDVALUE` parameters, `ISINSCOPE`, `RANKX`, and `COALESCE`.
+6. `semi_additive_and_snapshots`: latest/earliest snapshot balances, `LASTNONBLANKVALUE` per-account balances, FTE headcount, and closing inventory value.
+7. `window_and_modern_dax`: `OFFSET`, `WINDOW`, `INDEX`, `RANK` (`DENSE`), `ROWNUMBER`, `ORDERBY`, and `PARTITIONBY`.
+8. `wrong_total_debug`: catching scalar `VAR` inside `CALCULATE`, averaged ratios, `ALL(Fact)` slicer wipes, `KEEPFILTERS(SAMEPERIODLASTYEAR(...))`, missing `USERELATIONSHIP`, and summed snapshots.
+9. `restraint_keep_baseline`: leaving already-optimal DAX alone, including legal two-column `FILTER(Sales, Sales[Net Amount] < Sales[Gross Amount])`.
+10. `abstain_missing_schema`: refusing to invent missing columns when the requested metric does not exist in the schema.
 
 ## Licence
 

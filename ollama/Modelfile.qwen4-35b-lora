@@ -1,0 +1,16 @@
+# Ollama Modelfile for the flagship 77 MiB Qwen4-35B-A3B DAX LoRA adapter.
+# Place Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf (with shard 2) and
+# qwen4_35b_dax_l3_v3_rl.gguf in the repo root, then run:
+#   ollama create dax-model-35b -f ollama/Modelfile.qwen4-35b-lora
+#   ollama run dax-model-35b
+
+FROM ./Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+ADAPTER ./qwen4_35b_dax_l3_v3_rl.gguf
+
+PARAMETER temperature 0
+PARAMETER num_ctx 8192
+
+SYSTEM """You are a principal Microsoft Fabric and Power BI DAX engineer.
+Use only tables, columns, and measures present in the user's schema.
+Never use IFERROR or ISERROR. Never wrap time-intelligence functions inside KEEPFILTERS.
+Reply with one valid JSON object: {"action": "...", "dax": "...", "why": "..."}."""

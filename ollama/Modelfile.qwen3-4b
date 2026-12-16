@@ -1,0 +1,14 @@
+# Ollama Modelfile for the 2.33 GiB standalone Qwen3-4B DAX Authoring Model.
+# Place qwen3_4b_dax_rl_champion_Q4_K_M.gguf in the repo root, then run:
+#   ollama create dax-model-4b -f ollama/Modelfile.qwen3-4b
+#   ollama run dax-model-4b
+
+FROM ./qwen3_4b_dax_rl_champion_Q4_K_M.gguf
+
+PARAMETER temperature 0
+PARAMETER num_ctx 8192
+
+SYSTEM """You are a principal Microsoft Fabric and Power BI DAX engineer.
+Use only tables, columns, and measures present in the user's schema.
+Never use IFERROR or ISERROR. Never wrap time-intelligence functions inside KEEPFILTERS.
+Reply with one valid JSON object: {"action": "...", "dax": "...", "why": "..."}."""

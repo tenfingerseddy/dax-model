@@ -47,13 +47,24 @@ def test_schema_binder_catches_hallucinated_columns() -> None:
     assert any("Ghost[Amt]" in m for m in missing)
 
 
-def test_antipattern_detector_distinguishes_single_vs_two_col_filter() -> None:
-    single = count_antipatterns('CALCULATE(SUM(Sales[Net]), FILTER(Sales, Sales[Net] > 100))')
+def test_antipattern_detector_covers_filters_countrows_all_and_summarize() -> None:
+    single = count_antipatterns("CALCULATE(SUM(Sales[Net]), FILTER(Sales, Sales[Net] > 100))")
     assert single["full_table_filter"] == 1
 
     two_col = count_antipatterns("SUMX(FILTER(Sales, Sales[Net] < Sales[Gross]), Sales[Gross] - Sales[Net])")
     assert two_col["full_table_filter"] == 0
     assert two_col["total"] == 0
+
+    cr = count_antipatterns("COUNTROWS(FILTER(Sales, Sales[Net Amount] >= 1000))")
+    assert cr["countrows_filter"] == 1
+
+    all_wipe = count_antipatterns("DIVIDE([Revenue], CALCULATE([Revenue], ALL(Sales)))")
+    assert all_wipe["all_bare_table_in_calc"] == 1
+
+    multiline_sum = count_antipatterns(
+        'SUMX(\n  SUMMARIZE(Sales, Product[Brand],\n    "GP", SUM(Sales[Net Amount])),\n  [GP]\n)'
+    )
+    assert multiline_sum["summarize_inline_agg"] == 1
 
 
 def test_extract_candidate_handles_think_tags_and_fences() -> None:
@@ -89,10 +100,19 @@ def test_grade_rejects_iferror_and_keepfilters_time_trap() -> None:
     assert res_kf.keepfilters_time_trap
 
 
-def test_oracle_passes_all_24_gold_and_rejects_all_buggy_baselines() -> None:
+def test_keep_baseline_controls_have_zero_antipatterns() -> None:
+    suite = json.loads(Path(DEFAULT_BENCHMARK).read_text(encoding="utf-8"))
+    controls = [it for it in suite["items"] if it["expect_action"] == "keep_baseline"]
+    assert len(controls) == 6
+    for it in controls:
+        ap = count_antipatterns(it["baseline_dax"])
+        assert ap["total"] == 0, f"{it['id']} triggered anti-patterns: {ap}"
+
+
+def test_oracle_passes_all_60_gold_and_rejects_all_buggy_baselines() -> None:
     suite = json.loads(Path(DEFAULT_BENCHMARK).read_text(encoding="utf-8"))
     items = suite["items"]
-    assert len(items) == 24
+    assert len(items) == 60
     for item in items:
         msgs = build_messages(item)
         assert len(msgs) == 2 and msgs[0]["role"] == "system" and msgs[1]["role"] == "user"
@@ -100,3 +120,4 @@ def test_oracle_passes_all_24_gold_and_rejects_all_buggy_baselines() -> None:
     summary = run_oracle(items)
     assert summary["oracle_gold_pass_rate"] == 1.0, summary["gold_failures"]
     assert summary["buggy_baseline_reject_rate"] == 1.0, summary["buggy_survivors"]
+    assert summary["buggy_baselines_checked"] == 24

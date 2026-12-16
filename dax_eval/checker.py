@@ -34,8 +34,16 @@ ITERATOR_CALLBACK_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 SUMMARIZE_INLINE_AGG_RE = re.compile(
-    r"\bSUMMARIZE\s*\([^)]*\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
+    r"\bSUMMARIZE\s*\(.*?\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
     re.IGNORECASE | re.DOTALL,
+)
+COUNTROWS_FILTER_RE = re.compile(
+    r"\bCOUNTROWS\s*\(\s*FILTER\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^)]+)\)\s*\)",
+    re.IGNORECASE | re.DOTALL,
+)
+ALL_BARE_TABLE_RE = re.compile(
+    r"\bALL\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*\)",
+    re.IGNORECASE,
 )
 REPEATED_CALC_TIME_RE = re.compile(
     r"\b(?:DATEADD|SAMEPERIODLASTYEAR|PREVIOUSYEAR|DATESYTD|DATESINPERIOD)\b",
@@ -196,6 +204,13 @@ def count_antipatterns(expr: str) -> dict[str, int]:
         if len(col_refs) == 1:
             single_col_filters += 1
 
+    countrows_filters = 0
+    for m in COUNTROWS_FILTER_RE.finditer(cleaned):
+        pred = m.group(1)
+        col_refs = TABLE_COL_REF_RE.findall(pred)
+        if len(col_refs) == 1:
+            countrows_filters += 1
+
     var_names = {v.upper() for v in VAR_DECL_RE.findall(cleaned)}
     scalar_var_calc = sum(
         1 for arg in CALC_ARG_RE.findall(cleaned) if arg.upper() in var_names
@@ -204,11 +219,14 @@ def count_antipatterns(expr: str) -> dict[str, int]:
     time_calls = len(REPEATED_CALC_TIME_RE.findall(cleaned))
     calc_calls = len(re.findall(r"\bCALCULATE\s*\(", upper))
     repeated_time_calc = max(0, calc_calls - 1) if time_calls >= 2 else 0
+    all_bare_table = len(ALL_BARE_TABLE_RE.findall(cleaned)) if calc_calls > 0 else 0
 
     counts = {
         "iferror": len(IFERROR_RE.findall(cleaned)),
         "raw_div": len(re.findall(r"(?<![A-Za-z0-9_])/(?![/*])", cleaned)),
         "full_table_filter": single_col_filters,
+        "countrows_filter": countrows_filters,
+        "all_bare_table_in_calc": all_bare_table,
         "iterator_callback": len(ITERATOR_CALLBACK_RE.findall(cleaned)),
         "summarize_inline_agg": len(SUMMARIZE_INLINE_AGG_RE.findall(expr or "")),
         "scalar_var_in_calculate": scalar_var_calc,
