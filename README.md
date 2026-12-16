@@ -17,7 +17,7 @@ See [MODEL_CARD.md](MODEL_CARD.md) for full SHA-256 hashes, certified Level-1/Le
 
 ### Option A: 2-core laptop or Fabric notebook (2.33 GiB standalone)
 
-1. Download `qwen3_4b_dax_rl_champion_Q4_K_M.gguf` from `https://huggingface.co/tenfingerseddy/dax-model`.
+1. Download `qwen3_4b_dax_rl_champion_Q4_K_M.gguf` from `https://huggingface.co/tenfingers/dax-model`.
 2. Start a local OpenAI-compatible server with `llama.cpp`:
 
 ```bash
@@ -29,7 +29,7 @@ llama-server \
 ### Option B: Flagship 77 MiB LoRA on Qwen4-35B-A3B (4-core CPU or GPU)
 
 1. Download `UD-IQ4_XS` (for 4-core CPU / 32 GB laptop) or `UD-Q4_K_M` (for GPU) from `unsloth/Qwen4-35B-A3B-GGUF`.
-2. Download the `77 MiB` `qwen4_35b_dax_l3_v3_rl.gguf` LoRA from [GitHub Releases](https://github.com/tenfingerseddy/dax-model/releases/latest) or `https://huggingface.co/tenfingerseddy/dax-model`.
+2. Download the `77 MiB` `qwen4_35b_dax_l3_v3_rl.gguf` LoRA from [GitHub Releases](https://github.com/tenfingerseddy/dax-model/releases/latest) or `https://huggingface.co/tenfingers/dax-model`.
 3. Start `llama-server` with the LoRA attached:
 
 ```bash

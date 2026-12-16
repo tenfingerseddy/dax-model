@@ -38,7 +38,7 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Upload verified DAX GGUF artifacts to Hugging Face.")
-    ap.add_argument("--repo-id", default="tenfingerseddy/dax-model")
+    ap.add_argument("--repo-id", default="tenfingers/dax-model")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 

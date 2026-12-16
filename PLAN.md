@@ -1,6 +1,6 @@
 # DAX Authoring Model - 1-Page Plan
 
-GitHub: `https://github.com/tenfingerseddy/dax-model` | Hugging Face: `https://huggingface.co/tenfingerseddy/dax-model` | Licence: Apache-2.0
+GitHub: `https://github.com/tenfingerseddy/dax-model` | Hugging Face: `https://huggingface.co/tenfingers/dax-model` | Licence: Apache-2.0
 
 ## 1. Problem
 
@@ -26,5 +26,5 @@ Power BI developers, Microsoft Fabric engineers, and BI consultants who want pri
 
 ## 5. Milestones
 
-- **v0.1 (First public release):** Apache-2.0 repo live at `github.com/tenfingerseddy/dax-model` (with `77 MiB` LoRA release asset) and both verified GGUF artifacts + `MODEL_CARD.md` on `huggingface.co/tenfingerseddy/dax-model`.
+- **v0.1 (First public release):** Apache-2.0 repo live at `github.com/tenfingerseddy/dax-model` (with `77 MiB` LoRA release asset) and both verified GGUF artifacts + `MODEL_CARD.md` on `huggingface.co/tenfingers/dax-model`.
 - **v0.2+ (Iterative improvements):** Expand the public clean-room benchmark pack (toward full L1-100 and L2-60 synthetic schemas), add Ollama `Modelfile` support, and improve local static checks and authoring accuracy.
