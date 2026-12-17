@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,22 @@ def audit_and_suggest_fixes(
     }
 
 
+def format_suggestion_diff(suggestion: dict[str, Any]) -> str:
+    """Render a unified diff between before_dax and after_dax for one measure suggestion."""
+    label = f"{suggestion['table']}[{suggestion['measure']}]"
+    before = (suggestion.get("before_dax") or "").splitlines()
+    after = (suggestion.get("after_dax") or "").splitlines()
+    return "\n".join(
+        difflib.unified_diff(
+            before,
+            after,
+            fromfile=f"before/{label}",
+            tofile=f"after/{label}",
+            lineterm="",
+        )
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Ask a local DAX model against a real TMDL folder.")
     ap.add_argument("--tmdl-dir", type=Path, default=None, help="Path to TMDL folder or *.SemanticModel PBIP root")
@@ -197,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--self-repair", type=int, default=1, help="Max static-linter repair turns (default 1)")
+    ap.add_argument("--diff", action="store_true", help="Print unified diffs for --audit-tmdl suggestions")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON file path to save output")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
@@ -224,7 +242,9 @@ def main(argv: list[str] | None = None) -> int:
                 loc = f"{s['file']}:{s['line']} " if s.get("file") else ""
                 status = "CLEAN" if s["after_lint_ok"] else "NEEDS_REVIEW"
                 print(f"\n[{status}] {loc}{s['table']}[{s['measure']}] ({s['rounds']} round(s), {s['latency_ms']} ms)")
-                if s["after_dax"]:
+                if args.diff and s["after_dax"]:
+                    print(format_suggestion_diff(s))
+                elif s["after_dax"]:
                     print(s["after_dax"])
                 if s["why"]:
                     print(f"Why: {s['why']}")

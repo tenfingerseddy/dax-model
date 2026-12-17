@@ -1,0 +1,23 @@
+/// Time intelligence calculation group (Australian July-June FY)
+table 'Time Calc'
+	calculationGroup
+		precedence: 10
+
+		calculationItem 'AU FY YTD' = CALCULATE(SELECTEDMEASURE(), DATESYTD('Calendar'[Date], "6/30"))
+			ordinal: 0
+
+		calculationItem 'Prior Year' = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date]))
+			ordinal: 1
+
+		calculationItem 'YoY Pct' = ```
+				IF(
+				    ISSELECTEDMEASURE([Total Qty]),
+				    SELECTEDMEASURE(),
+				    VAR Cur = SELECTEDMEASURE()
+				    VAR Prev = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date]))
+				    RETURN DIVIDE(Cur - Prev, Prev)
+				)
+				```
+			ordinal: 2
+
+	column 'Time Calculation'

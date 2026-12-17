@@ -7,13 +7,13 @@ import re
 from typing import Any
 
 _COL_RE = re.compile(r"^\s*column\s+(?:'([^']+)'|([^\s=]+))")
-_MEAS_RE = re.compile(r"^(\s*)measure\s+(?:'([^']+)'|([^\s=]+))\s*=(.*)$")
+_MEAS_RE = re.compile(r"^(\s*)(measure|calculationItem)\s+(?:'([^']+)'|([^\s=]+))\s*=(.*)$")
 _TABLE_RE = re.compile(r"^\s*table\s+(?:'([^']+)'|(.+))$")
 _FROM_RE = re.compile(r"^\s*fromColumn\s*:\s*(.+)$")
 _TO_RE = re.compile(r"^\s*toColumn\s*:\s*(.+)$")
 _INACTIVE_RE = re.compile(r"^\s*isActive\s*:\s*false\b", re.IGNORECASE)
 _META_PROP_RE = re.compile(
-    r"^(?:formatString|displayFolder|lineageTag|isHidden|description|dataCategory|annotation|changedProperty)\s*:",
+    r"^(?:formatString|formatStringExpression|displayFolder|lineageTag|isHidden|description|dataCategory|annotation|changedProperty|ordinal)\s*[:=]",
     re.IGNORECASE,
 )
 
@@ -75,8 +75,10 @@ def extract_tmdl_measures(
         if mm:
             start_line = i + 1
             base_indent = _indent_width(line)
-            mname = (mm.group(2) or mm.group(3) or "").strip()
-            rhs = mm.group(4).strip()
+            raw_kind = mm.group(2)
+            kind = "calculation_item" if raw_kind == "calculationItem" else "measure"
+            mname = (mm.group(3) or mm.group(4) or "").strip()
+            rhs = mm.group(5).strip()
             expr_lines: list[str] = []
 
             if rhs == "```":
@@ -109,6 +111,7 @@ def extract_tmdl_measures(
                 measures.append({
                     "table": table_name,
                     "name": mname,
+                    "kind": kind,
                     "dax": dax,
                     "file": source_file,
                     "line": start_line,
@@ -149,7 +152,7 @@ def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
         )
         tables[table_name] = {
             "columns": cols,
-            "measures": [m["name"] for m in measures],
+            "measures": [m["name"] for m in measures if m.get("kind") != "calculation_item"],
         }
 
     relationships: list[str] = []

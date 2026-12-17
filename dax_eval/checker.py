@@ -31,9 +31,9 @@ BARE_TABLE_ARG_RE = re.compile(r"^\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*$")
 FILTER_ALL_ARG_RE = re.compile(r"^\s*ALL\s*\(", re.IGNORECASE)
 ITERATOR_FUNCS = ("SUMX", "AVERAGEX", "MINX", "MAXX")
 CALLBACK_BRANCH_RE = re.compile(r"\b(?:IF|IFERROR|SWITCH)\s*\(", re.IGNORECASE)
-SUMMARIZE_INLINE_AGG_RE = re.compile(
-    r"\bSUMMARIZE\s*\(.*?\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
-    re.IGNORECASE | re.DOTALL,
+SUMMARIZE_AGG_CALL_RE = re.compile(
+    r"\b(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT|MIN|MINX|MAX|MAXX)\s*\(",
+    re.IGNORECASE,
 )
 ALL_BARE_TABLE_RE = re.compile(
     r"\bALL\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*\)",
@@ -45,7 +45,7 @@ REPEATED_CALC_TIME_RE = re.compile(
 )
 VAR_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
 RETURN_KW_RE = re.compile(r"\bRETURN\b", re.IGNORECASE)
-CALC_ARG_RE = re.compile(r"\bCALCULATE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", re.IGNORECASE)
+SELECTEDMEASURE_RE = re.compile(r"\bSELECTEDMEASURE\s*\(", re.IGNORECASE)
 
 
 @dataclass
@@ -192,6 +192,60 @@ def _iter_call_args(cleaned: str, func_name: str) -> list[list[str]]:
     return calls
 
 
+def _iter_call_args_raw(expr: str, func_name: str) -> list[list[str]]:
+    """Extract top-level comma-separated args preserving double-quoted strings (skipping comments)."""
+    calls: list[list[str]] = []
+    pat = re.compile(rf"\b{re.escape(func_name)}\s*\(", re.IGNORECASE)
+    n = len(expr)
+    for m in pat.finditer(expr):
+        start = m.end()
+        depth = 1
+        arg_start = start
+        args: list[str] = []
+        i = start
+        in_str = False
+        while i < n and depth > 0:
+            ch = expr[i]
+            nxt = expr[i + 1] if i + 1 < n else ""
+            if in_str:
+                if ch == '"':
+                    if nxt == '"':
+                        i += 2
+                        continue
+                    in_str = False
+                i += 1
+                continue
+            if ch == '"':
+                in_str = True
+                i += 1
+                continue
+            if (ch == "-" and nxt == "-") or (ch == "/" and nxt == "/"):
+                i += 2
+                while i < n and expr[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and nxt == "*":
+                i += 2
+                while i + 1 < n and not (expr[i] == "*" and expr[i + 1] == "/"):
+                    i += 1
+                i = min(n, i + 2)
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    args.append(expr[arg_start:i].strip())
+                    break
+            elif ch == "," and depth == 1:
+                args.append(expr[arg_start:i].strip())
+                arg_start = i + 1
+            i += 1
+        if depth == 0:
+            calls.append(args)
+    return calls
+
+
 def _unique_col_refs(pred: str) -> set[tuple[str, str]]:
     """Return unique (table_lower, col_lower) references inside a predicate."""
     refs: set[tuple[str, str]] = set()
@@ -276,10 +330,26 @@ def count_antipatterns(expr: str) -> dict[str, int]:
             if len(f_args) >= 2 and BARE_TABLE_ARG_RE.match(f_args[0]) and len(_unique_col_refs(f_args[1])) == 1:
                 countrows_filters += 1
 
-    var_names = {v.upper() for v in VAR_DECL_RE.findall(cleaned)}
-    scalar_var_calc = sum(
-        1 for arg in CALC_ARG_RE.findall(cleaned) if arg.upper() in var_names
-    )
+    var_names = [v for v in VAR_DECL_RE.findall(cleaned)]
+    var_pats = [re.compile(rf"\b{re.escape(v)}\b", re.IGNORECASE) for v in var_names]
+    scalar_var_calc = 0
+    for args in _iter_call_args(cleaned, "CALCULATE"):
+        if len(args) < 2:
+            continue
+        target = args[0]
+        if "[" in target or SELECTEDMEASURE_RE.search(target):
+            continue
+        if any(vp.search(target) for vp in var_pats):
+            scalar_var_calc += 1
+
+    summarize_inline_aggs = 0
+    for args in _iter_call_args_raw(expr or "", "SUMMARIZE"):
+        # SUMMARIZE(table, groupBy..., "Name", expression) -> inline extension pair
+        for idx in range(1, len(args) - 1):
+            if args[idx].startswith('"') and args[idx].endswith('"'):
+                if SUMMARIZE_AGG_CALL_RE.search(strip_dax_comments_and_strings(args[idx + 1])):
+                    summarize_inline_aggs += 1
+                    break
 
     time_calls = len(REPEATED_CALC_TIME_RE.findall(cleaned))
     calc_calls = len(re.findall(r"\bCALCULATE\s*\(", upper))
@@ -300,7 +370,7 @@ def count_antipatterns(expr: str) -> dict[str, int]:
         "countrows_filter": countrows_filters,
         "all_bare_table_in_calc": all_bare_table,
         "iterator_callback": iterator_callbacks,
-        "summarize_inline_agg": len(SUMMARIZE_INLINE_AGG_RE.findall(expr or "")),
+        "summarize_inline_agg": summarize_inline_aggs,
         "scalar_var_in_calculate": scalar_var_calc,
         "repeated_time_calc": repeated_time_calc,
     }

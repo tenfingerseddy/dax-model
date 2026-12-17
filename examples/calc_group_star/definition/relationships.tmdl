@@ -1,0 +1,3 @@
+relationship Sales_OrderDate_Calendar
+	fromColumn: Sales.'Order Date'
+	toColumn: Calendar.Date

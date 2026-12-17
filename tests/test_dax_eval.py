@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import threading
 
-from dax_eval.ask import ask_model, audit_and_suggest_fixes
+from dax_eval.ask import ask_model, audit_and_suggest_fixes, format_suggestion_diff
 from dax_eval.checker import (
     check_dax_safety,
     check_schema_refs,
@@ -133,7 +133,7 @@ def test_oracle_passes_all_100_gold_and_rejects_all_buggy_baselines() -> None:
 
 
 def test_bundled_tmdl_examples_audit_clean() -> None:
-    for example in ("retail_star", "au_ledger"):
+    for example in ("retail_star", "au_ledger", "calc_group_star"):
         model_dir = REPO_ROOT / "examples" / example
         measures = load_tmdl_measures(model_dir)
         assert len(measures) >= 3
@@ -435,3 +435,66 @@ def test_ask_audit_tmdl_batch_fixes_only_flagged_measures_over_http(tmp_path: Pa
     assert report["suggestions_lint_clean"] == 1
     assert report["suggestions"][0]["measure"] == "Slow Margin"
     assert report["suggestions"][0]["after_lint_ok"] is True
+
+
+def test_summarize_addcolumns_pattern_has_zero_false_positives() -> None:
+    recommended = (
+        'ADDCOLUMNS(\n'
+        '  SUMMARIZE(Sales, Product[Category]),\n'
+        '  "@Rev", CALCULATE(SUM(Sales[Net Amount]))\n'
+        ')'
+    )
+    ap_clean = count_antipatterns(recommended)
+    assert ap_clean["summarize_inline_agg"] == 0
+    assert ap_clean["total"] == 0
+
+    inline_bad = 'SUMMARIZE(Sales, Product[Category], "CatRev", SUM(Sales[Net Amount]))'
+    ap_bad = count_antipatterns(inline_bad)
+    assert ap_bad["summarize_inline_agg"] == 1
+
+
+def test_scalar_var_in_calculate_catches_scaled_var_but_allows_parameter_var() -> None:
+    scaled_bad = (
+        "VAR BaseRev = SUM(Sales[Net Amount])\n"
+        "RETURN CALCULATE(BaseRev * 2, SAMEPERIODLASTYEAR('Calendar'[Date]))"
+    )
+    assert count_antipatterns(scaled_bad)["scalar_var_in_calculate"] == 1
+
+    param_ok = (
+        "VAR Uplift = SELECTEDVALUE(UpliftParam[Uplift Pct], 0)\n"
+        "RETURN CALCULATE([Revenue] * (1 + Uplift), SAMEPERIODLASTYEAR('Calendar'[Date]))"
+    )
+    assert count_antipatterns(param_ok)["scalar_var_in_calculate"] == 0
+
+
+def test_calculation_group_items_are_audited_and_bad_item_is_caught(tmp_path: Path) -> None:
+    cg_items = load_tmdl_measures(REPO_ROOT / "examples" / "calc_group_star")
+    assert sum(1 for m in cg_items if m.get("kind") == "calculation_item") == 3
+
+    pbip = tmp_path / "BrokenCG.SemanticModel"
+    tables = pbip / "definition" / "tables"
+    tables.mkdir(parents=True)
+    (tables / "Calendar.tmdl").write_text("table Calendar\n\tcolumn Date\n", encoding="utf-8")
+    (tables / "Time Calc.tmdl").write_text(
+        "table 'Time Calc'\n"
+        "\tcalculationGroup\n"
+        "\t\tcalculationItem 'Bad YTD' = CALCULATE(SELECTEDMEASURE(), KEEPFILTERS(DATESYTD('Calendar'[Date], \"6/30\")))\n",
+        encoding="utf-8",
+    )
+    report = audit_tmdl_model(pbip)
+    assert not report["ok"]
+    assert report["measures_failed"] == 1
+    assert any(i["code"] == "keepfilters_time_intel_trap" for i in report["results"][0]["issues"])
+
+
+def test_format_suggestion_diff_renders_clean_unified_diff() -> None:
+    diff = format_suggestion_diff({
+        "table": "Sales",
+        "measure": "Margin",
+        "before_dax": "IFERROR([Revenue] / [Total Cost], 0)",
+        "after_dax": "DIVIDE([Revenue], [Total Cost], 0)",
+    })
+    assert "--- before/Sales[Margin]" in diff
+    assert "+++ after/Sales[Margin]" in diff
+    assert "-IFERROR([Revenue] / [Total Cost], 0)" in diff
+    assert "+DIVIDE([Revenue], [Total Cost], 0)" in diff

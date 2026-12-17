@@ -98,6 +98,7 @@ TESTS_PASSED="$(python3 -c 'import re,sys; m=re.search(r"(\d+)\s+passed", sys.ar
 ORACLE_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.runner --mode oracle)"
 PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.lint --audit-tmdl "$REPO_ROOT/examples/retail_star" >/dev/null
 PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.lint --audit-tmdl "$REPO_ROOT/examples/au_ledger" >/dev/null
+PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.lint --audit-tmdl "$REPO_ROOT/examples/calc_group_star" >/dev/null
 
 # 4. Optional live endpoint check when DAX_EVAL_BASE_URL is provided
 LIVE_JSON="null"

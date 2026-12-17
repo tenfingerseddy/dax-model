@@ -77,10 +77,11 @@ python3 -m dax_eval.ask \
   --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500), FILTER(Product, Product[Category] = "Electronics"))' \
   --base-url http://127.0.0.1:8080
 
-# Read-only whole-model audit + verified fix suggestions for flagged measures only
+# Read-only whole-model audit + verified unified-diff fix suggestions for flagged measures only
 python3 -m dax_eval.ask \
   --audit-tmdl ./MyModel.SemanticModel \
   --base-url http://127.0.0.1:8080 \
+  --diff \
   --out suggested-fixes.json
 ```
 
@@ -100,9 +101,10 @@ python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model 
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
 python3 -m dax_eval.compare base.json lora.json
 
-# 3. Audit every measure in a Power BI / Fabric TMDL folder (with optional SARIF 2.1.0 for GitHub Code Scanning)
+# 3. Audit every measure and calculation item in a Power BI / Fabric TMDL folder (optional SARIF 2.1.0)
 python3 -m dax_eval.lint --audit-tmdl examples/retail_star --sarif dax-lint.sarif
 python3 -m dax_eval.lint --audit-tmdl examples/au_ledger
+python3 -m dax_eval.lint --audit-tmdl examples/calc_group_star
 
 # 4. Lint a single DAX measure against a TMDL schema (checks columns, bare [Measure] names, and VertiPaq traps)
 python3 -m dax_eval.lint \

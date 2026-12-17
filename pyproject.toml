@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dax-model-eval"
-version = "0.6.0"
+version = "0.7.0"
 description = "Zero-dependency local DAX eval harness, TMDL linter (with SARIF), benchmark comparator, and CLI assistant for open-weight Power BI and Microsoft Fabric DAX models."
 readme = "README.md"
 license = {text = "Apache-2.0"}
