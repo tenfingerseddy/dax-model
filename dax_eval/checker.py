@@ -29,10 +29,8 @@ BARE_BRACKET_REF_RE = re.compile(r"(?<![A-Za-z0-9_'])\[([^\]]+)\]")
 STRING_LITERAL_RE = re.compile(r'"((?:[^"]|"")*)"')
 BARE_TABLE_ARG_RE = re.compile(r"^\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*$")
 FILTER_ALL_ARG_RE = re.compile(r"^\s*ALL\s*\(", re.IGNORECASE)
-ITERATOR_CALLBACK_RE = re.compile(
-    r"\b(?:SUMX|AVERAGEX|MINX|MAXX)\s*\([^;]*?\b(?:IF|IFERROR|SWITCH)\s*\(",
-    re.IGNORECASE | re.DOTALL,
-)
+ITERATOR_FUNCS = ("SUMX", "AVERAGEX", "MINX", "MAXX")
+CALLBACK_BRANCH_RE = re.compile(r"\b(?:IF|IFERROR|SWITCH)\s*\(", re.IGNORECASE)
 SUMMARIZE_INLINE_AGG_RE = re.compile(
     r"\bSUMMARIZE\s*\(.*?\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
     re.IGNORECASE | re.DOTALL,
@@ -46,6 +44,7 @@ REPEATED_CALC_TIME_RE = re.compile(
     re.IGNORECASE,
 )
 VAR_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
+RETURN_KW_RE = re.compile(r"\bRETURN\b", re.IGNORECASE)
 CALC_ARG_RE = re.compile(r"\bCALCULATE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", re.IGNORECASE)
 
 
@@ -158,6 +157,8 @@ def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
         errors.append("unbalanced_parentheses")
     if bracket_depth != 0 and "unbalanced_brackets" not in errors:
         errors.append("unbalanced_brackets")
+    if VAR_DECL_RE.search(cleaned) and not RETURN_KW_RE.search(cleaned):
+        errors.append("var_without_return")
 
     return len(errors) == 0, errors
 
@@ -285,6 +286,12 @@ def count_antipatterns(expr: str) -> dict[str, int]:
     repeated_time_calc = max(0, calc_calls - 1) if time_calls >= 2 else 0
     all_bare_table = len(ALL_BARE_TABLE_RE.findall(cleaned)) if calc_calls > 0 else 0
 
+    iterator_callbacks = 0
+    for fn in ITERATOR_FUNCS:
+        for args in _iter_call_args(cleaned, fn):
+            if len(args) >= 2 and CALLBACK_BRANCH_RE.search(args[1]):
+                iterator_callbacks += 1
+
     counts = {
         "iferror": len(IFERROR_RE.findall(cleaned)),
         "raw_div": len(re.findall(r"(?<![A-Za-z0-9_])/(?![/*])", cleaned)),
@@ -292,7 +299,7 @@ def count_antipatterns(expr: str) -> dict[str, int]:
         "filter_all_overwrites_slicer": filter_all_overwrites,
         "countrows_filter": countrows_filters,
         "all_bare_table_in_calc": all_bare_table,
-        "iterator_callback": len(ITERATOR_CALLBACK_RE.findall(cleaned)),
+        "iterator_callback": iterator_callbacks,
         "summarize_inline_agg": len(SUMMARIZE_INLINE_AGG_RE.findall(expr or "")),
         "scalar_var_in_calculate": scalar_var_calc,
         "repeated_time_calc": repeated_time_calc,

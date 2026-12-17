@@ -56,7 +56,7 @@ DAX_EVAL_BASE_URL=http://127.0.0.1:11434 DAX_EVAL_MODEL=dax-model-4b ./eval.sh
 
 ### Ask your local DAX model against a real TMDL folder
 
-Use the bundled `examples/retail_star` or `examples/au_ledger` TMDL models (or point `--tmdl-dir` at your own PBIP semantic model). The CLI reads your schema, calls `llama-server` or Ollama, lints the returned DAX, and runs up to 1 static-linter repair turn automatically:
+Use the bundled `examples/retail_star` or `examples/au_ledger` TMDL models, or point `--tmdl-dir` / `--audit-tmdl` at your own Power BI PBIP `*.SemanticModel` folder (`definition/tables/` is auto-detected). The CLI reads your schema, calls `llama-server` or Ollama, lints the returned DAX, and runs up to 1 static-linter repair turn automatically:
 
 ```bash
 # Author a new measure from a business request
@@ -76,6 +76,12 @@ python3 -m dax_eval.ask \
   --name "High Value Electronics Sales" \
   --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500), FILTER(Product, Product[Category] = "Electronics"))' \
   --base-url http://127.0.0.1:8080
+
+# Read-only whole-model audit + verified fix suggestions for flagged measures only
+python3 -m dax_eval.ask \
+  --audit-tmdl ./MyModel.SemanticModel \
+  --base-url http://127.0.0.1:8080 \
+  --out suggested-fixes.json
 ```
 
 ## Run the local benchmark and TMDL linter

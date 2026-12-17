@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import threading
 
-from dax_eval.ask import ask_model
+from dax_eval.ask import ask_model, audit_and_suggest_fixes
 from dax_eval.checker import (
     check_dax_safety,
     check_schema_refs,
@@ -348,3 +348,90 @@ def test_compare_runs_reports_gains_regressions_and_markdown() -> None:
     assert "qwen4-base vs qwen4-dax-lora" in md
     assert "+25.0 pp" in md
     assert "Fixed IDs: a1, b1" in md
+
+
+def test_iterator_callback_has_no_false_positive_after_sumx_closing_paren() -> None:
+    clean_var = (
+        "VAR LineSales = SUMX(Sales, Sales[Qty] * Sales[Net Amount])\n"
+        "RETURN IF(ISINSCOPE(Product[Category]), LineSales)"
+    )
+    ap_clean = count_antipatterns(clean_var)
+    assert ap_clean["iterator_callback"] == 0
+    assert ap_clean["total"] == 0
+
+    bad_cb = 'SUMX(Sales, IF(Sales[Order Type] = "Promo", Sales[Net Amount], 0))'
+    ap_bad = count_antipatterns(bad_cb)
+    assert ap_bad["iterator_callback"] == 1
+
+
+def test_safety_catches_var_without_return() -> None:
+    ok, errs = check_dax_safety("VAR x = SUM(Sales[Net Amount])\nRETURN x * 2")
+    assert ok and errs == []
+
+    bad, errs = check_dax_safety("VAR x = SUM(Sales[Net Amount])")
+    assert not bad
+    assert "var_without_return" in errs
+
+
+def test_tmdl_auto_resolves_pbip_definition_subfolder_and_doc_comments(tmp_path: Path) -> None:
+    pbip_root = tmp_path / "Contoso.SemanticModel"
+    tables = pbip_root / "definition" / "tables"
+    tables.mkdir(parents=True)
+    (tables / "Sales.tmdl").write_text(
+        "/// Main fact table\n"
+        "table Sales\n"
+        "\t/// Net revenue column\n"
+        "\tcolumn 'Net Amount'\n"
+        "\t/// Total revenue measure\n"
+        "\tmeasure Revenue = SUM(Sales[Net Amount])\n",
+        encoding="utf-8",
+    )
+    schema = load_tmdl_schema(pbip_root)
+    assert schema["name"] == "Contoso.SemanticModel"
+    assert "Net Amount" in schema["tables"]["Sales"]["columns"]
+    assert "Revenue" in schema["tables"]["Sales"]["measures"]
+
+    report = audit_tmdl_model(pbip_root)
+    assert report["ok"]
+    assert report["measures_total"] == 1
+    assert report["results"][0]["line"] == 6
+
+
+def test_ask_audit_tmdl_batch_fixes_only_flagged_measures_over_http(tmp_path: Path) -> None:
+    pbip_root = tmp_path / "Demo.SemanticModel"
+    tables = pbip_root / "definition" / "tables"
+    tables.mkdir(parents=True)
+    (tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn 'Net Amount'\n"
+        "\tcolumn 'Cost Amount'\n"
+        "\tmeasure Revenue = SUM(Sales[Net Amount])\n"
+        "\tmeasure 'Slow Margin' = IFERROR((SUM(Sales[Net Amount]) - SUM(Sales[Cost Amount])) / SUM(Sales[Net Amount]), 0)\n",
+        encoding="utf-8",
+    )
+    replies = [
+        json.dumps({
+            "action": "fix",
+            "dax": "VAR Rev = SUM(Sales[Net Amount])\nVAR Cost = SUM(Sales[Cost Amount])\nRETURN DIVIDE(Rev - Cost, Rev, 0)",
+            "why": "Removed IFERROR and raw division",
+        })
+    ]
+    server, port = _start_mock_server(replies)
+    try:
+        report = audit_and_suggest_fixes(
+            model_dir=pbip_root,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-dax",
+            self_repair=1,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert report["ok"], report
+    assert report["measures_total"] == 2
+    assert report["measures_already_clean"] == 1
+    assert report["measures_flagged"] == 1
+    assert report["suggestions_lint_clean"] == 1
+    assert report["suggestions"][0]["measure"] == "Slow Margin"
+    assert report["suggestions"][0]["after_lint_ok"] is True

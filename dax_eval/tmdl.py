@@ -27,6 +27,18 @@ def _indent_width(line: str) -> int:
     return len(expanded) - len(expanded.lstrip(" "))
 
 
+def resolve_tmdl_root(model_dir: Path) -> Path:
+    """Accept either a TMDL definition folder or a parent *.SemanticModel PBIP folder."""
+    root = Path(model_dir)
+    if (root / "tables").is_dir():
+        return root
+    if (root / "definition" / "tables").is_dir():
+        return root / "definition"
+    raise FileNotFoundError(
+        f"Expected a tables/ or definition/tables/ folder inside TMDL directory: {root}"
+    )
+
+
 def extract_tmdl_measures(
     tmdl_text: str,
     default_table: str,
@@ -42,6 +54,9 @@ def extract_tmdl_measures(
     n = len(lines)
     while i < n:
         line = lines[i]
+        if line.lstrip().startswith("///"):
+            i += 1
+            continue
         mt = _TABLE_RE.match(line)
         if mt:
             table_name = (mt.group(1) or mt.group(2) or default_table).strip()
@@ -107,10 +122,8 @@ def extract_tmdl_measures(
 
 def load_tmdl_measures(model_dir: Path) -> list[dict[str, Any]]:
     """Extract every measure (table, name, dax, file, line) across all tables/*.tmdl files."""
-    root = Path(model_dir)
+    root = resolve_tmdl_root(model_dir)
     tables_dir = root / "tables"
-    if not tables_dir.is_dir():
-        raise FileNotFoundError(f"Expected a tables/ folder inside TMDL directory: {root}")
     out: list[dict[str, Any]] = []
     for tf in sorted(tables_dir.glob("*.tmdl")):
         rel = str(tf.relative_to(root).as_posix())
@@ -125,10 +138,9 @@ def load_tmdl_measures(model_dir: Path) -> list[dict[str, Any]]:
 
 def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
     """Read tables/*.tmdl and relationships.tmdl into a compact dax_eval schema dict."""
-    root = Path(model_dir)
+    root = resolve_tmdl_root(model_dir)
     tables_dir = root / "tables"
-    if not tables_dir.is_dir():
-        raise FileNotFoundError(f"Expected a tables/ folder inside TMDL directory: {root}")
+    model_name = root.parent.name if root.name == "definition" else root.name
 
     tables: dict[str, dict[str, list[str]]] = {}
     for tf in sorted(tables_dir.glob("*.tmdl")):
@@ -166,7 +178,7 @@ def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
         flush()
 
     return {
-        "name": root.name,
+        "name": model_name,
         "tables": tables,
         "relationships": relationships,
     }
