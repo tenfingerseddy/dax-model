@@ -27,12 +27,16 @@ def _indent_width(line: str) -> int:
     return len(expanded) - len(expanded.lstrip(" "))
 
 
-def extract_tmdl_measures(tmdl_text: str, default_table: str) -> tuple[str, list[str], list[dict[str, str]]]:
-    """Parse one .tmdl table file into (table_name, columns, measures_with_dax)."""
+def extract_tmdl_measures(
+    tmdl_text: str,
+    default_table: str,
+    source_file: str = "",
+) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Parse one .tmdl table file into (table_name, columns, measures_with_dax_and_line)."""
     lines = tmdl_text.splitlines()
     table_name = default_table
     cols: list[str] = []
-    measures: list[dict[str, str]] = []
+    measures: list[dict[str, Any]] = []
 
     i = 0
     n = len(lines)
@@ -54,6 +58,7 @@ def extract_tmdl_measures(tmdl_text: str, default_table: str) -> tuple[str, list
 
         mm = _MEAS_RE.match(line)
         if mm:
+            start_line = i + 1
             base_indent = _indent_width(line)
             mname = (mm.group(2) or mm.group(3) or "").strip()
             rhs = mm.group(4).strip()
@@ -86,7 +91,13 @@ def extract_tmdl_measures(tmdl_text: str, default_table: str) -> tuple[str, list
 
             dax = "\n".join(expr_lines).strip()
             if mname:
-                measures.append({"table": table_name, "name": mname, "dax": dax})
+                measures.append({
+                    "table": table_name,
+                    "name": mname,
+                    "dax": dax,
+                    "file": source_file,
+                    "line": start_line,
+                })
             continue
 
         i += 1
@@ -94,15 +105,20 @@ def extract_tmdl_measures(tmdl_text: str, default_table: str) -> tuple[str, list
     return table_name, cols, measures
 
 
-def load_tmdl_measures(model_dir: Path) -> list[dict[str, str]]:
-    """Extract every measure (table, name, dax) across all tables/*.tmdl files."""
+def load_tmdl_measures(model_dir: Path) -> list[dict[str, Any]]:
+    """Extract every measure (table, name, dax, file, line) across all tables/*.tmdl files."""
     root = Path(model_dir)
     tables_dir = root / "tables"
     if not tables_dir.is_dir():
         raise FileNotFoundError(f"Expected a tables/ folder inside TMDL directory: {root}")
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for tf in sorted(tables_dir.glob("*.tmdl")):
-        _, _, measures = extract_tmdl_measures(tf.read_text(encoding="utf-8", errors="ignore"), tf.stem)
+        rel = str(tf.relative_to(root).as_posix())
+        _, _, measures = extract_tmdl_measures(
+            tf.read_text(encoding="utf-8", errors="ignore"),
+            tf.stem,
+            source_file=rel,
+        )
         out.extend(measures)
     return out
 

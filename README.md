@@ -29,7 +29,7 @@ llama-server \
 ### Option B: Flagship 77 MiB LoRA on Qwen4-35B-A3B (4-core CPU or GPU)
 
 1. Download `UD-IQ4_XS` (for 4-core CPU / 32 GB laptop) or `UD-Q4_K_M` (for GPU) from `unsloth/Qwen4-35B-A3B-GGUF`.
-2. Download the `77 MiB` `qwen4_35b_dax_l3_v3_rl.gguf` LoRA from [GitHub Releases](https://github.com/tenfingerseddy/dax-model/releases/latest) or `https://huggingface.co/tenfingers/dax-model`.
+2. Download the `77 MiB` `qwen4_35b_dax_l3_v3_rl.gguf` LoRA from `https://huggingface.co/tenfingers/dax-model` (also archived under [GitHub Releases](https://github.com/tenfingerseddy/dax-model/releases)).
 3. Start `llama-server` with the LoRA attached:
 
 ```bash
@@ -80,28 +80,25 @@ python3 -m dax_eval.ask \
 
 ## Run the local benchmark and TMDL linter
 
-This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval`, `dax-lint`, and `dax-ask` commands with `pip install -e .`.
+This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval`, `dax-lint`, `dax-ask`, and `dax-compare` commands with `pip install -e .`.
 
 ```bash
-# 1. Offline hygiene, unit tests, TMDL example audits, and 100-item oracle check (< 2 seconds)
+# 1. Offline hygiene, unit tests, TMDL example audits, and 100-item oracle check (< 4 seconds)
 ./eval.sh
 
 # 2. Evaluate any live local llama-server, Ollama, or OpenAI-compatible endpoint
 DAX_EVAL_BASE_URL=http://127.0.0.1:8080 DAX_EVAL_MODEL=dax-model ./eval.sh
 
-# Or invoke the runner directly (with optional 1-turn static-linter self-repair)
-python3 -m dax_eval.runner \
-  --mode live \
-  --base-url http://127.0.0.1:8080 \
-  --model dax-model \
-  --self-repair 1 \
-  --out results.json
+# Or run two models and compare them head-to-head
+python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model base --out base.json
+python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
+python3 -m dax_eval.compare base.json lora.json
 
-# 3. Audit every measure in a Power BI / Fabric TMDL semantic model folder (CI-ready)
-python3 -m dax_eval.lint --audit-tmdl examples/retail_star
+# 3. Audit every measure in a Power BI / Fabric TMDL folder (with optional SARIF 2.1.0 for GitHub Code Scanning)
+python3 -m dax_eval.lint --audit-tmdl examples/retail_star --sarif dax-lint.sarif
 python3 -m dax_eval.lint --audit-tmdl examples/au_ledger
 
-# 4. Lint a single DAX measure against a TMDL schema
+# 4. Lint a single DAX measure against a TMDL schema (checks columns, bare [Measure] names, and VertiPaq traps)
 python3 -m dax_eval.lint \
   --tmdl-dir examples/retail_star \
   --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500))'

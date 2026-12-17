@@ -25,20 +25,16 @@ TIME_INTEL_KEEPFILTERS_RE = re.compile(
 TABLE_COL_REF_RE = re.compile(
     r"(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]"
 )
-SINGLE_COL_FILTER_RE = re.compile(
-    r"\bFILTER\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^)]+)\)",
-    re.IGNORECASE,
-)
+BARE_BRACKET_REF_RE = re.compile(r"(?<![A-Za-z0-9_'])\[([^\]]+)\]")
+STRING_LITERAL_RE = re.compile(r'"((?:[^"]|"")*)"')
+BARE_TABLE_ARG_RE = re.compile(r"^\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*$")
+FILTER_ALL_ARG_RE = re.compile(r"^\s*ALL\s*\(", re.IGNORECASE)
 ITERATOR_CALLBACK_RE = re.compile(
     r"\b(?:SUMX|AVERAGEX|MINX|MAXX)\s*\([^;]*?\b(?:IF|IFERROR|SWITCH)\s*\(",
     re.IGNORECASE | re.DOTALL,
 )
 SUMMARIZE_INLINE_AGG_RE = re.compile(
     r"\bSUMMARIZE\s*\(.*?\"[^\"]+\"\s*,\s*(?:SUM|SUMX|AVERAGE|AVERAGEX|COUNT|COUNTROWS|CALCULATE|DISTINCTCOUNT)\s*\(",
-    re.IGNORECASE | re.DOTALL,
-)
-COUNTROWS_FILTER_RE = re.compile(
-    r"\bCOUNTROWS\s*\(\s*FILTER\s*\(\s*(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)\s*,\s*([^)]+)\)\s*\)",
     re.IGNORECASE | re.DOTALL,
 )
 ALL_BARE_TABLE_RE = re.compile(
@@ -166,14 +162,64 @@ def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
     return len(errors) == 0, errors
 
 
+def _iter_call_args(cleaned: str, func_name: str) -> list[list[str]]:
+    """Extract top-level comma-separated argument strings for every call to func_name."""
+    calls: list[list[str]] = []
+    pat = re.compile(rf"\b{re.escape(func_name)}\s*\(", re.IGNORECASE)
+    n = len(cleaned)
+    for m in pat.finditer(cleaned):
+        start = m.end()
+        depth = 1
+        arg_start = start
+        args: list[str] = []
+        i = start
+        while i < n and depth > 0:
+            ch = cleaned[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    args.append(cleaned[arg_start:i].strip())
+                    break
+            elif ch == "," and depth == 1:
+                args.append(cleaned[arg_start:i].strip())
+                arg_start = i + 1
+            i += 1
+        if depth == 0:
+            calls.append(args)
+    return calls
+
+
+def _unique_col_refs(pred: str) -> set[tuple[str, str]]:
+    """Return unique (table_lower, col_lower) references inside a predicate."""
+    refs: set[tuple[str, str]] = set()
+    for m in TABLE_COL_REF_RE.finditer(pred):
+        tname = (m.group(1) or m.group(2) or "").strip().lower()
+        cname = m.group(3).strip().lower()
+        if not cname.startswith("@"):
+            refs.add((tname, cname))
+    return refs
+
+
 def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str]]:
-    """Verify every Table[Column] reference exists in the provided schema."""
+    """Verify every Table[Column] and unqualified [Measure] reference exists in the schema."""
     cleaned = strip_dax_comments_and_strings(expr)
     tables = schema.get("tables", {})
     valid_tables: dict[str, set[str]] = {}
+    all_known_members: set[str] = set()
     for tname, spec in tables.items():
         cols = {c.lower() for c in spec.get("columns", [])}
+        measures = {ms.lower() for ms in spec.get("measures", [])}
         valid_tables[tname.lower()] = cols
+        all_known_members.update(cols)
+        all_known_members.update(measures)
+
+    # Inline string literals can define virtual column aliases in ADDCOLUMNS/SUMMARIZE
+    inline_aliases = {
+        m.group(1).replace('""', '"').strip().lower()
+        for m in STRING_LITERAL_RE.finditer(expr or "")
+    }
 
     missing: list[str] = []
     for m in TABLE_COL_REF_RE.finditer(cleaned):
@@ -187,6 +233,15 @@ def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str
         elif cname.lower() not in valid_tables[tkey]:
             missing.append(f"{tname}[{cname}] (unknown column)")
 
+    if valid_tables:
+        for m in BARE_BRACKET_REF_RE.finditer(cleaned):
+            name = m.group(1).strip()
+            if not name or name.startswith("@"):
+                continue
+            key = name.lower()
+            if key not in all_known_members and key not in inline_aliases:
+                missing.append(f"[{name}] (unknown measure/column)")
+
     return len(missing) == 0, missing
 
 
@@ -195,21 +250,30 @@ def count_antipatterns(expr: str) -> dict[str, int]:
     cleaned = strip_dax_comments_and_strings(expr or "")
     upper = cleaned.upper()
 
-    # Count full-table FILTER(Table, ...) only when predicate compares a single column
-    # to a scalar value (two-column comparisons like Table[A] < Table[B] are legal FILTER).
+    # Balanced-paren scan for FILTER(Table, pred) and FILTER(ALL(...), pred).
+    # Two-column predicates like Table[A] < Table[B] are legal FILTER and not counted.
     single_col_filters = 0
-    for m in SINGLE_COL_FILTER_RE.finditer(cleaned):
-        pred = m.group(1)
-        col_refs = TABLE_COL_REF_RE.findall(pred)
+    filter_all_overwrites = 0
+    for args in _iter_call_args(cleaned, "FILTER"):
+        if len(args) < 2:
+            continue
+        table_arg, pred_arg = args[0], args[1]
+        col_refs = _unique_col_refs(pred_arg)
         if len(col_refs) == 1:
-            single_col_filters += 1
+            if BARE_TABLE_ARG_RE.match(table_arg):
+                single_col_filters += 1
+            elif FILTER_ALL_ARG_RE.match(table_arg):
+                filter_all_overwrites += 1
 
     countrows_filters = 0
-    for m in COUNTROWS_FILTER_RE.finditer(cleaned):
-        pred = m.group(1)
-        col_refs = TABLE_COL_REF_RE.findall(pred)
-        if len(col_refs) == 1:
-            countrows_filters += 1
+    for args in _iter_call_args(cleaned, "COUNTROWS"):
+        if len(args) != 1:
+            continue
+        inner_filters = _iter_call_args(args[0], "FILTER")
+        if inner_filters and args[0].upper().startswith("FILTER"):
+            f_args = inner_filters[0]
+            if len(f_args) >= 2 and BARE_TABLE_ARG_RE.match(f_args[0]) and len(_unique_col_refs(f_args[1])) == 1:
+                countrows_filters += 1
 
     var_names = {v.upper() for v in VAR_DECL_RE.findall(cleaned)}
     scalar_var_calc = sum(
@@ -225,6 +289,7 @@ def count_antipatterns(expr: str) -> dict[str, int]:
         "iferror": len(IFERROR_RE.findall(cleaned)),
         "raw_div": len(re.findall(r"(?<![A-Za-z0-9_])/(?![/*])", cleaned)),
         "full_table_filter": single_col_filters,
+        "filter_all_overwrites_slicer": filter_all_overwrites,
         "countrows_filter": countrows_filters,
         "all_bare_table_in_calc": all_bare_table,
         "iterator_callback": len(ITERATOR_CALLBACK_RE.findall(cleaned)),

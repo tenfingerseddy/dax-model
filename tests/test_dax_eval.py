@@ -15,7 +15,8 @@ from dax_eval.checker import (
     extract_candidate,
     grade_item,
 )
-from dax_eval.lint import audit_tmdl_model, lint_dax
+from dax_eval.compare import compare_runs, format_markdown
+from dax_eval.lint import audit_report_to_sarif, audit_tmdl_model, lint_dax
 from dax_eval.prompts import build_messages
 from dax_eval.runner import DEFAULT_BENCHMARK, run_live, run_oracle
 from dax_eval.tmdl import load_tmdl_measures, load_tmdl_schema
@@ -254,3 +255,96 @@ def test_live_runner_and_ask_self_repair_over_local_http() -> None:
 
     assert ask_res["rounds"] == 2
     assert ask_res["lint"]["ok"], ask_res["lint"]
+
+
+def test_schema_binder_catches_hallucinated_bare_measures_and_allows_aliases() -> None:
+    schema = {
+        "name": "Demo",
+        "tables": {
+            "Sales": {"columns": ["Net Amount"], "measures": ["Revenue"]},
+            "Product": {"columns": ["Category"], "measures": []},
+        },
+    }
+    ok, missing = check_schema_refs(
+        'SUMX(ADDCOLUMNS(VALUES(Product[Category]), "CatRev", [Revenue]), [CatRev])',
+        schema,
+    )
+    assert ok and missing == []
+
+    bad, missing = check_schema_refs("DIVIDE([Revenue], [Hallucinated Profit])", schema)
+    assert not bad
+    assert any("[Hallucinated Profit]" in m for m in missing)
+
+
+def test_balanced_filter_scanner_catches_nested_parens_and_filter_all() -> None:
+    nested = count_antipatterns('CALCULATE(SUM(Sales[Net]), FILTER(Sales, UPPER(Sales[Status]) = "OPEN"))')
+    assert nested["full_table_filter"] == 1
+
+    filter_all = count_antipatterns(
+        'CALCULATE([Revenue], FILTER(ALL(Product[Category]), Product[Category] = "Electronics"))'
+    )
+    assert filter_all["filter_all_overwrites_slicer"] == 1
+
+    nested_countrows = count_antipatterns(
+        'COUNTROWS(FILTER(Sales, NOT ISBLANK(Sales[Discount])))'
+    )
+    assert nested_countrows["countrows_filter"] == 1
+
+
+def test_tmdl_audit_tracks_line_numbers_and_emits_valid_sarif(tmp_path: Path) -> None:
+    tables = tmp_path / "tables"
+    tables.mkdir()
+    (tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn 'Net Amount'\n"
+        "\tmeasure Revenue = SUM(Sales[Net Amount])\n"
+        "\tmeasure 'Bad Measure' = IFERROR([Revenue] / [Ghost Metric], 0)\n",
+        encoding="utf-8",
+    )
+    report = audit_tmdl_model(tmp_path)
+    assert not report["ok"]
+    bad_row = report["results"][1]
+    assert bad_row["file"] == "tables/Sales.tmdl"
+    assert bad_row["line"] == 4
+
+    sarif = audit_report_to_sarif(report)
+    assert sarif["version"] == "2.1.0"
+    results = sarif["runs"][0]["results"]
+    assert any(r["ruleId"] == "missing_schema_ref" for r in results)
+    assert any(r["ruleId"] == "iferror" for r in results)
+    loc = results[0]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "tables/Sales.tmdl"
+    assert loc["region"]["startLine"] == 4
+
+
+def test_compare_runs_reports_gains_regressions_and_markdown() -> None:
+    base = {
+        "model": "qwen4-base",
+        "live_pass_rate": 0.5,
+        "live_median_latency_ms": 1200.0,
+        "records": [
+            {"id": "a1", "category": "cat_a", "grade": {"passed": False}},
+            {"id": "a2", "category": "cat_a", "grade": {"passed": True}},
+            {"id": "b1", "category": "cat_b", "grade": {"passed": False}},
+            {"id": "b2", "category": "cat_b", "grade": {"passed": True}},
+        ],
+    }
+    cand = {
+        "model": "qwen4-dax-lora",
+        "live_pass_rate": 0.75,
+        "live_median_latency_ms": 950.0,
+        "records": [
+            {"id": "a1", "category": "cat_a", "grade": {"passed": True}},
+            {"id": "a2", "category": "cat_a", "grade": {"passed": True}},
+            {"id": "b1", "category": "cat_b", "grade": {"passed": True}},
+            {"id": "b2", "category": "cat_b", "grade": {"passed": False}},
+        ],
+    }
+    diff = compare_runs(base, cand)
+    assert diff["pass_rate_delta_pp"] == 25.0
+    assert diff["fixed"] == ["a1", "b1"]
+    assert diff["regressed"] == ["b2"]
+    md = format_markdown(diff)
+    assert "qwen4-base vs qwen4-dax-lora" in md
+    assert "+25.0 pp" in md
+    assert "Fixed IDs: a1, b1" in md

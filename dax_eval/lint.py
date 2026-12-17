@@ -29,6 +29,7 @@ FIX_HINTS: dict[str, str] = {
     "iferror": "Replace IFERROR/ISERROR with DIVIDE(num, den [, alt]) or COALESCE.",
     "raw_div": "Use DIVIDE(num, den) instead of raw `/` to handle zero denominators safely.",
     "full_table_filter": "Replace FILTER(Table, Table[Col] = X) with KEEPFILTERS(Table[Col] = X) inside CALCULATE.",
+    "filter_all_overwrites_slicer": "Replace FILTER(ALL(Table[Col]), ...) with KEEPFILTERS(Table[Col] = X) so outer slicers are not overwritten.",
     "countrows_filter": "Replace COUNTROWS(FILTER(Table, Table[Col] = X)) with CALCULATE(COUNTROWS(Table), KEEPFILTERS(...)).",
     "all_bare_table_in_calc": "Replace ALL(Table) inside CALCULATE with ALLSELECTED(Dim[Col]) or REMOVEFILTERS(Dim[Col]) to preserve outer slicers.",
     "iterator_callback": "Remove IF/SWITCH inside SUMX/AVERAGEX/MINX/MAXX to avoid Formula Engine CallbackDataID.",
@@ -105,6 +106,8 @@ def audit_tmdl_model(model_dir: Path) -> dict[str, Any]:
         results.append({
             "table": m["table"],
             "measure": m["name"],
+            "file": m.get("file", ""),
+            "line": m.get("line", 1),
             "ok": r["ok"],
             "issues": r["issues"],
         })
@@ -118,16 +121,66 @@ def audit_tmdl_model(model_dir: Path) -> dict[str, Any]:
     }
 
 
+def audit_report_to_sarif(report: dict[str, Any]) -> dict[str, Any]:
+    """Convert an audit_tmdl_model() report into SARIF 2.1.0 for GitHub Code Scanning."""
+    rules_seen: dict[str, dict[str, Any]] = {}
+    sarif_results: list[dict[str, Any]] = []
+    for item in report.get("results", []):
+        uri = item.get("file") or f"tables/{item['table']}.tmdl"
+        line = max(1, int(item.get("line") or 1))
+        for issue in item.get("issues", []):
+            rule_id = issue["code"]
+            if rule_id not in rules_seen:
+                rules_seen[rule_id] = {
+                    "id": rule_id,
+                    "shortDescription": {"text": FIX_HINTS.get(rule_id, rule_id)},
+                }
+            level = "error" if issue.get("severity") == "error" else "warning"
+            sarif_results.append({
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": f"{item['table']}[{item['measure']}]: {issue['hint']}"},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri},
+                            "region": {"startLine": line},
+                        }
+                    }
+                ],
+            })
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "dax-model-lint",
+                        "informationUri": "https://github.com/tenfingerseddy/dax-model",
+                        "rules": list(rules_seen.values()),
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Lint a DAX measure or audit an entire TMDL semantic model folder.")
     ap.add_argument("--dax", default=None, help="DAX expression string (reads stdin if omitted)")
     ap.add_argument("--tmdl-dir", type=Path, default=None, help="Optional TMDL model directory for schema checks")
     ap.add_argument("--audit-tmdl", type=Path, default=None, help="Audit every measure inside a TMDL model directory")
+    ap.add_argument("--sarif", type=Path, default=None, help="Write SARIF 2.1.0 findings file (use with --audit-tmdl)")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
 
     if args.audit_tmdl is not None:
         report = audit_tmdl_model(args.audit_tmdl)
+        if args.sarif is not None:
+            args.sarif.write_text(json.dumps(audit_report_to_sarif(report), indent=2) + "\n", encoding="utf-8")
         if args.json:
             print(json.dumps(report))
         else:
@@ -136,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             for item in report["results"]:
                 if not item["ok"]:
-                    print(f"  {item['table']}[{item['measure']}]:")
+                    loc = f"{item['file']}:{item['line']} " if item.get("file") else ""
+                    print(f"  {loc}{item['table']}[{item['measure']}]:")
                     for issue in item["issues"]:
                         print(f"    [{issue['severity'].upper()}] {issue['code']}: {issue['hint']}")
         return 0 if report["ok"] else 1
