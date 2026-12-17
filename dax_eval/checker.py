@@ -23,7 +23,7 @@ TIME_INTEL_KEEPFILTERS_RE = re.compile(
     re.IGNORECASE,
 )
 TABLE_COL_REF_RE = re.compile(
-    r"(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]"
+    r"(?:'((?:[^']|'')+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]"
 )
 BARE_BRACKET_REF_RE = re.compile(r"(?<![A-Za-z0-9_'])\[([^\]]+)\]")
 STRING_LITERAL_RE = re.compile(r'"((?:[^"]|"")*)"')
@@ -108,23 +108,84 @@ def strip_dax_comments_and_strings(expr: str) -> str:
     return "".join(out)
 
 
+_SIMPLE_LITERAL_RHS_RE = re.compile(
+    r"^(?:TRUE\s*\(\s*\)|FALSE\s*\(\s*\)|BLANK\s*\(\s*\)|-?\d+(?:\.\d+)?|\"(?:[^\"]|\"\")*\")\s*$",
+    re.IGNORECASE,
+)
+
+
 def strip_measure_header(expr: str) -> str:
-    """Strip an optional leading `[Measure Name] =` or `Measure =` prefix."""
+    """Strip an optional leading `[Measure Name] =` or `Measure =` prefix without corrupting comparisons."""
     s = (expr or "").strip()
-    m = re.match(r"^(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_ ]{0,60})\s*=\s*(.+)$", s, re.DOTALL)
-    if m and not s.upper().startswith("VAR "):
-        return m.group(1).strip()
-    return s
+    if s.upper().startswith("VAR "):
+        return s
+    m = re.match(
+        r"^(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_ ]{0,60})\s*(?<!=)=(?!=)\s*(.+)$",
+        s,
+        re.DOTALL,
+    )
+    if not m:
+        return s
+    rhs = m.group(1).strip()
+    # Keep boolean comparison expressions like `[Revenue] = 0` or `[Flag] = TRUE()` intact.
+    if _SIMPLE_LITERAL_RHS_RE.match(rhs):
+        return s
+    return rhs
+
+
+def _check_lexical_closures(expr: str) -> list[str]:
+    """Detect unclosed double-quoted strings or unclosed /* ... */ block comments."""
+    errors: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        nxt = expr[i + 1] if i + 1 < n else ""
+        if ch == '"':
+            i += 1
+            closed = False
+            while i < n:
+                if expr[i] == '"':
+                    if i + 1 < n and expr[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                errors.append("unclosed_string_literal")
+                break
+        elif (ch == "-" and nxt == "-") or (ch == "/" and nxt == "/"):
+            i += 2
+            while i < n and expr[i] != "\n":
+                i += 1
+        elif ch == "/" and nxt == "*":
+            i += 2
+            closed = False
+            while i + 1 < n:
+                if expr[i] == "*" and expr[i + 1] == "/":
+                    i += 2
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                errors.append("unclosed_block_comment")
+                break
+        else:
+            i += 1
+    return errors
 
 
 def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
-    """Check single-RHS DAX safety and balanced delimiters."""
+    """Check single-RHS DAX safety, lexical closures, and balanced delimiters."""
     errors: list[str] = []
     if not isinstance(expr, str) or not expr.strip():
         return False, ["empty_expression"]
     if len(expr) > 8000:
         return False, ["expression_too_long"]
 
+    errors.extend(_check_lexical_closures(expr))
     cleaned = strip_dax_comments_and_strings(expr)
     if ";" in cleaned:
         errors.append("semicolon_forbidden")
@@ -137,6 +198,7 @@ def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
 
     paren_depth = 0
     bracket_depth = 0
+    brace_depth = 0
     for ch in cleaned:
         if ch == "(":
             paren_depth += 1
@@ -152,11 +214,20 @@ def check_dax_safety(expr: str) -> tuple[bool, list[str]]:
             if bracket_depth < 0:
                 errors.append("unbalanced_brackets")
                 break
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth -= 1
+            if brace_depth < 0:
+                errors.append("unbalanced_braces")
+                break
 
     if paren_depth != 0 and "unbalanced_parentheses" not in errors:
         errors.append("unbalanced_parentheses")
     if bracket_depth != 0 and "unbalanced_brackets" not in errors:
         errors.append("unbalanced_brackets")
+    if brace_depth != 0 and "unbalanced_braces" not in errors:
+        errors.append("unbalanced_braces")
     if VAR_DECL_RE.search(cleaned) and not RETURN_KW_RE.search(cleaned):
         errors.append("var_without_return")
 
@@ -250,7 +321,8 @@ def _unique_col_refs(pred: str) -> set[tuple[str, str]]:
     """Return unique (table_lower, col_lower) references inside a predicate."""
     refs: set[tuple[str, str]] = set()
     for m in TABLE_COL_REF_RE.finditer(pred):
-        tname = (m.group(1) or m.group(2) or "").strip().lower()
+        raw_t = m.group(1).replace("''", "'") if m.group(1) is not None else (m.group(2) or "")
+        tname = raw_t.strip().lower()
         cname = m.group(3).strip().lower()
         if not cname.startswith("@"):
             refs.add((tname, cname))
@@ -278,7 +350,8 @@ def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str
 
     missing: list[str] = []
     for m in TABLE_COL_REF_RE.finditer(cleaned):
-        tname = (m.group(1) or m.group(2) or "").strip()
+        raw_t = m.group(1).replace("''", "'") if m.group(1) is not None else (m.group(2) or "")
+        tname = raw_t.strip()
         cname = m.group(3).strip()
         if cname.startswith("@"):
             continue

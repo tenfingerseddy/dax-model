@@ -6,16 +6,26 @@ from pathlib import Path
 import re
 from typing import Any
 
-_COL_RE = re.compile(r"^\s*column\s+(?:'([^']+)'|([^\s=]+))")
-_MEAS_RE = re.compile(r"^(\s*)(measure|calculationItem)\s+(?:'([^']+)'|([^\s=]+))\s*=(.*)$")
-_TABLE_RE = re.compile(r"^\s*table\s+(?:'([^']+)'|(.+))$")
+_QUOTED = r"'((?:[^']|'')+)'"
+_COL_RE = re.compile(rf"^\s*column\s+(?:{_QUOTED}|([^\s=]+))")
+_MEAS_RE = re.compile(rf"^(\s*)(measure|calculationItem)\s+(?:{_QUOTED}|([^\s=]+))\s*=(.*)$")
+_TABLE_RE = re.compile(rf"^\s*table\s+(?:{_QUOTED}|(.+))$")
 _FROM_RE = re.compile(r"^\s*fromColumn\s*:\s*(.+)$")
 _TO_RE = re.compile(r"^\s*toColumn\s*:\s*(.+)$")
 _INACTIVE_RE = re.compile(r"^\s*isActive\s*:\s*false\b", re.IGNORECASE)
+_BOTH_DIR_RE = re.compile(r"^\s*crossFilteringBehavior\s*:\s*bothDirections\b", re.IGNORECASE)
 _META_PROP_RE = re.compile(
     r"^(?:formatString|formatStringExpression|displayFolder|lineageTag|isHidden|description|dataCategory|annotation|changedProperty|ordinal)\s*[:=]",
     re.IGNORECASE,
 )
+
+
+def _unescape_tmdl_name(quoted: str | None, plain: str | None, fallback: str = "") -> str:
+    if quoted is not None:
+        return quoted.replace("''", "'").strip()
+    if plain is not None:
+        return plain.strip()
+    return fallback
 
 
 def _clean_ref(raw: str) -> str:
@@ -59,13 +69,13 @@ def extract_tmdl_measures(
             continue
         mt = _TABLE_RE.match(line)
         if mt:
-            table_name = (mt.group(1) or mt.group(2) or default_table).strip()
+            table_name = _unescape_tmdl_name(mt.group(1), mt.group(2), default_table)
             i += 1
             continue
 
         mc = _COL_RE.match(line)
         if mc:
-            col = (mc.group(1) or mc.group(2) or "").strip()
+            col = _unescape_tmdl_name(mc.group(1), mc.group(2))
             if col and col not in cols:
                 cols.append(col)
             i += 1
@@ -77,7 +87,7 @@ def extract_tmdl_measures(
             base_indent = _indent_width(line)
             raw_kind = mm.group(2)
             kind = "calculation_item" if raw_kind == "calculationItem" else "measure"
-            mname = (mm.group(3) or mm.group(4) or "").strip()
+            mname = _unescape_tmdl_name(mm.group(3), mm.group(4))
             rhs = mm.group(5).strip()
             expr_lines: list[str] = []
 
@@ -161,23 +171,28 @@ def load_tmdl_schema(model_dir: Path) -> dict[str, Any]:
         cur_from = ""
         cur_to = ""
         cur_inactive = False
+        cur_both = False
 
         def flush() -> None:
             if cur_from and cur_to:
-                tag = "[INACTIVE]" if cur_inactive else "active"
-                relationships.append(f"{cur_from} -> {cur_to} ({tag})")
+                tags = ["[INACTIVE]" if cur_inactive else "active"]
+                if cur_both:
+                    tags.append("BOTH")
+                relationships.append(f"{cur_from} -> {cur_to} ({', '.join(tags)})")
 
         for line in rel_file.read_text(encoding="utf-8", errors="ignore").splitlines():
             stripped = line.strip()
             if stripped.startswith("relationship "):
                 flush()
-                cur_from, cur_to, cur_inactive = "", "", False
+                cur_from, cur_to, cur_inactive, cur_both = "", "", False, False
             elif _FROM_RE.match(line):
                 cur_from = _clean_ref(_FROM_RE.match(line).group(1))
             elif _TO_RE.match(line):
                 cur_to = _clean_ref(_TO_RE.match(line).group(1))
             elif _INACTIVE_RE.match(line):
                 cur_inactive = True
+            elif _BOTH_DIR_RE.match(line):
+                cur_both = True
         flush()
 
     return {

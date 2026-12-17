@@ -39,13 +39,20 @@ FIX_HINTS: dict[str, str] = {
 }
 
 
-def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
+def lint_dax(
+    expr: str,
+    schema: dict[str, Any] | None = None,
+    *,
+    ignore_rules: set[str] | None = None,
+    fail_on: str = "warning",
+    strip_header: bool = True,
+) -> dict[str, Any]:
     """Lint one DAX measure RHS and return structured findings + plain-English hints."""
-    cleaned_expr = strip_measure_header(expr)
+    ignored = {r.strip().lower() for r in (ignore_rules or set()) if r.strip()}
+    cleaned_expr = strip_measure_header(expr) if strip_header else (expr or "").strip()
     safe_ok, safety_errors = check_dax_safety(cleaned_expr)
     stripped = strip_dax_comments_and_strings(cleaned_expr)
     keepfilters_trap = bool(TIME_INTEL_KEEPFILTERS_RE.search(stripped))
-    iferror_hit = bool(IFERROR_RE.search(stripped))
     antipatterns = count_antipatterns(cleaned_expr)
 
     schema_ok = True
@@ -55,25 +62,27 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
 
     issues: list[dict[str, str]] = []
     for err in safety_errors:
-        issues.append({
-            "code": err,
-            "severity": "error",
-            "hint": "Provide a single safe DAX measure expression with balanced delimiters.",
-        })
-    if keepfilters_trap:
+        if err.lower() not in ignored:
+            issues.append({
+                "code": err,
+                "severity": "error",
+                "hint": "Provide a single safe DAX measure expression with balanced delimiters.",
+            })
+    if keepfilters_trap and "keepfilters_time_intel_trap" not in ignored:
         issues.append({
             "code": "keepfilters_time_intel_trap",
             "severity": "error",
             "hint": "Never wrap time-intelligence functions (DATEADD, DATESYTD, SAMEPERIODLASTYEAR) inside KEEPFILTERS.",
         })
-    for ref in missing_refs:
-        issues.append({
-            "code": "missing_schema_ref",
-            "severity": "error",
-            "hint": f"Reference not found in schema: {ref}",
-        })
+    if "missing_schema_ref" not in ignored:
+        for ref in missing_refs:
+            issues.append({
+                "code": "missing_schema_ref",
+                "severity": "error",
+                "hint": f"Reference not found in schema: {ref}",
+            })
     for name, count in antipatterns.items():
-        if name == "total" or count <= 0:
+        if name == "total" or count <= 0 or name.lower() in ignored:
             continue
         severity = "error" if name in ("iferror", "scalar_var_in_calculate") else "warning"
         issues.append({
@@ -82,7 +91,11 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
             "hint": FIX_HINTS.get(name, f"Anti-pattern detected: {name}"),
         })
 
-    ok = safe_ok and schema_ok and not keepfilters_trap and not iferror_hit and antipatterns["total"] == 0
+    if fail_on == "error":
+        ok = not any(i["severity"] == "error" for i in issues)
+    else:
+        ok = len(issues) == 0
+
     return {
         "ok": ok,
         "safe_syntax": safe_ok,
@@ -93,14 +106,25 @@ def lint_dax(expr: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
-def audit_tmdl_model(model_dir: Path) -> dict[str, Any]:
-    """Lint every measure across all tables/*.tmdl files in a TMDL semantic model folder."""
+def audit_tmdl_model(
+    model_dir: Path,
+    *,
+    ignore_rules: set[str] | None = None,
+    fail_on: str = "warning",
+) -> dict[str, Any]:
+    """Lint every measure and calculation item across all tables/*.tmdl files in a TMDL folder."""
     schema = load_tmdl_schema(model_dir)
     measures = load_tmdl_measures(model_dir)
     results: list[dict[str, Any]] = []
     failed = 0
     for m in measures:
-        r = lint_dax(m["dax"], schema=schema)
+        r = lint_dax(
+            m["dax"],
+            schema=schema,
+            ignore_rules=ignore_rules,
+            fail_on=fail_on,
+            strip_header=False,
+        )
         if not r["ok"]:
             failed += 1
         results.append({
@@ -174,11 +198,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tmdl-dir", type=Path, default=None, help="Optional TMDL model directory for schema checks")
     ap.add_argument("--audit-tmdl", type=Path, default=None, help="Audit every measure inside a TMDL model directory")
     ap.add_argument("--sarif", type=Path, default=None, help="Write SARIF 2.1.0 findings file (use with --audit-tmdl)")
+    ap.add_argument(
+        "--fail-on",
+        choices=["warning", "error"],
+        default="warning",
+        help="Exit non-zero on warnings and errors (default) or errors only",
+    )
+    ap.add_argument(
+        "--ignore",
+        default="",
+        help="Comma-separated rule codes to suppress (e.g. raw_div,all_bare_table_in_calc)",
+    )
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
 
+    ignore_rules = {c.strip().lower() for c in args.ignore.split(",") if c.strip()}
+
     if args.audit_tmdl is not None:
-        report = audit_tmdl_model(args.audit_tmdl)
+        report = audit_tmdl_model(args.audit_tmdl, ignore_rules=ignore_rules, fail_on=args.fail_on)
         if args.sarif is not None:
             args.sarif.write_text(json.dumps(audit_report_to_sarif(report), indent=2) + "\n", encoding="utf-8")
         if args.json:
@@ -197,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
 
     expr = args.dax if args.dax is not None else sys.stdin.read()
     schema = load_tmdl_schema(args.tmdl_dir) if args.tmdl_dir else None
-    result = lint_dax(expr, schema=schema)
+    result = lint_dax(expr, schema=schema, ignore_rules=ignore_rules, fail_on=args.fail_on)
 
     if args.json:
         print(json.dumps(result))

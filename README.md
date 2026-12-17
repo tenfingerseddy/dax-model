@@ -101,10 +101,10 @@ python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model 
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
 python3 -m dax_eval.compare base.json lora.json
 
-# 3. Audit every measure and calculation item in a Power BI / Fabric TMDL folder (optional SARIF 2.1.0)
+# 3. Audit every measure and calculation item in a Power BI / Fabric TMDL folder (optional SARIF 2.1.0, --fail-on, --ignore)
 python3 -m dax_eval.lint --audit-tmdl examples/retail_star --sarif dax-lint.sarif
-python3 -m dax_eval.lint --audit-tmdl examples/au_ledger
-python3 -m dax_eval.lint --audit-tmdl examples/calc_group_star
+python3 -m dax_eval.lint --audit-tmdl examples/au_ledger --fail-on error
+python3 -m dax_eval.lint --audit-tmdl examples/calc_group_star --ignore raw_div
 
 # 4. Lint a single DAX measure against a TMDL schema (checks columns, bare [Measure] names, and VertiPaq traps)
 python3 -m dax_eval.lint \

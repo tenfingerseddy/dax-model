@@ -14,6 +14,7 @@ from dax_eval.checker import (
     count_antipatterns,
     extract_candidate,
     grade_item,
+    strip_measure_header,
 )
 from dax_eval.compare import compare_runs, format_markdown
 from dax_eval.lint import audit_report_to_sarif, audit_tmdl_model, lint_dax
@@ -498,3 +499,81 @@ def test_format_suggestion_diff_renders_clean_unified_diff() -> None:
     assert "+++ after/Sales[Margin]" in diff
     assert "-IFERROR([Revenue] / [Total Cost], 0)" in diff
     assert "+DIVIDE([Revenue], [Total Cost], 0)" in diff
+
+
+def test_strip_measure_header_preserves_boolean_comparisons() -> None:
+    assert strip_measure_header("[Revenue] == 0") == "[Revenue] == 0"
+    assert strip_measure_header("[Revenue] = 0") == "[Revenue] = 0"
+    assert strip_measure_header("[Is Active] = TRUE()") == "[Is Active] = TRUE()"
+    assert strip_measure_header("[Rev] = SUM(Sales[Net Amount])") == "SUM(Sales[Net Amount])"
+
+
+def test_safety_catches_unclosed_string_block_comment_and_braces() -> None:
+    ok_str, errs_str = check_dax_safety('CALCULATE([Revenue], Product[Category] = "Electronics)')
+    assert not ok_str and "unclosed_string_literal" in errs_str
+
+    ok_cmt, errs_cmt = check_dax_safety("/* unfinished comment SUM(Sales[Net Amount])")
+    assert not ok_cmt and "unclosed_block_comment" in errs_cmt
+
+    ok_br, errs_br = check_dax_safety('CALCULATE([Revenue], Sales[Order Type] IN {"Promo", "VIP")')
+    assert not ok_br and "unbalanced_braces" in errs_br
+
+    ok_valid, errs_valid = check_dax_safety('CALCULATE([Revenue], KEEPFILTERS(Sales[Order Type] IN {"Promo", "VIP"}))')
+    assert ok_valid and errs_valid == []
+
+
+def test_tmdl_unescapes_apostrophes_and_captures_both_crossfilter(tmp_path: Path) -> None:
+    tables = tmp_path / "tables"
+    tables.mkdir()
+    (tables / "OBrien.tmdl").write_text(
+        "table 'O''Brien Sales'\n"
+        "\tcolumn 'Customer''s Key'\n"
+        "\tcolumn Amount\n"
+        "\tmeasure 'O''Brien Revenue' = SUM('O''Brien Sales'[Amount])\n",
+        encoding="utf-8",
+    )
+    (tables / "Customer.tmdl").write_text("table Customer\n\tcolumn Key\n", encoding="utf-8")
+    (tmp_path / "relationships.tmdl").write_text(
+        "relationship r1\n"
+        "\tcrossFilteringBehavior: bothDirections\n"
+        "\tfromColumn: 'O''Brien Sales'.'Customer''s Key'\n"
+        "\ttoColumn: Customer.Key\n",
+        encoding="utf-8",
+    )
+    schema = load_tmdl_schema(tmp_path)
+    assert "O'Brien Sales" in schema["tables"]
+    assert "Customer's Key" in schema["tables"]["O'Brien Sales"]["columns"]
+    assert "O'Brien Revenue" in schema["tables"]["O'Brien Sales"]["measures"]
+    assert any("BOTH" in r for r in schema["relationships"])
+    audit = audit_tmdl_model(tmp_path)
+    assert audit["ok"], audit["results"]
+
+
+def test_lint_fail_on_error_and_ignore_rules() -> None:
+    warn_only = "SUM(Sales[Net Amount]) / SUM(Sales[Qty])"
+    res_strict = lint_dax(warn_only, fail_on="warning")
+    assert not res_strict["ok"]
+    assert any(i["code"] == "raw_div" for i in res_strict["issues"])
+
+    res_err_only = lint_dax(warn_only, fail_on="error")
+    assert res_err_only["ok"]
+    assert any(i["code"] == "raw_div" for i in res_err_only["issues"])
+
+    res_ignored = lint_dax(warn_only, ignore_rules={"raw_div"})
+    assert res_ignored["ok"]
+    assert res_ignored["issues"] == []
+
+
+def test_tmdl_audit_preserves_boolean_measure_rhs(tmp_path: Path) -> None:
+    tables = tmp_path / "tables"
+    tables.mkdir()
+    (tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn 'Net Amount'\n"
+        "\tmeasure Revenue = SUM(Sales[Net Amount])\n"
+        "\tmeasure 'Is Zero Revenue' = [Revenue] == 0\n",
+        encoding="utf-8",
+    )
+    report = audit_tmdl_model(tmp_path)
+    assert report["ok"], report["results"]
+    assert report["measures_total"] == 2
