@@ -15,6 +15,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from dax_eval.hard_runner import wilson_ci_95
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENTRIES_DIR = REPO_ROOT / "leaderboard" / "entries"
 DEFAULT_LEADERBOARD_MD = REPO_ROOT / "LEADERBOARD.md"
@@ -116,16 +118,33 @@ def validate_entry(entry: dict[str, Any], expected_slug: str | None = None) -> l
     _check_pct(errors, "syntax_rate", scores.get("syntax_rate"), 100.0)
     _check_pct(errors, "schema_ok_rate", scores.get("schema_ok_rate"), 100.0)
     _check_pct(errors, "zero_iferror_rate", scores.get("zero_iferror_rate"), 100.0)
+    _check_pct(errors, "false_fix_rate", scores.get("false_fix_rate"), 100.0)
+    _check_pct(errors, "false_answer_rate", scores.get("false_answer_rate"), 100.0)
+
+    hard_passed = scores.get("dax_bench_hard_v1_passed")
+    hard_total = scores.get("dax_bench_hard_v1_total")
+    if hard_passed is not None or hard_total is not None:
+        if not isinstance(hard_passed, int) or isinstance(hard_passed, bool) or hard_passed < 0:
+            errors.append("scores.dax_bench_hard_v1_passed must be a non-negative integer")
+        if not isinstance(hard_total, int) or isinstance(hard_total, bool) or hard_total <= 0:
+            errors.append("scores.dax_bench_hard_v1_total must be a positive integer")
+        if (
+            isinstance(hard_passed, int)
+            and isinstance(hard_total, int)
+            and hard_passed > hard_total
+        ):
+            errors.append("scores.dax_bench_hard_v1_passed cannot exceed dax_bench_hard_v1_total")
 
     primary_scores = [
         scores.get("dax_bench_100_pass_at_1"),
         scores.get("dax_bench_100_self_repair"),
         scores.get("l1_certified"),
+        hard_passed,
     ]
     if all(v is None for v in primary_scores):
         errors.append(
             "scores must include at least one headline score "
-            "(dax_bench_100_pass_at_1, dax_bench_100_self_repair, or l1_certified)"
+            "(dax_bench_100_pass_at_1, dax_bench_100_self_repair, l1_certified, or dax_bench_hard_v1_passed)"
         )
 
     for nonneg in ("median_latency_ms", "tok_per_sec", "ram_gib"):
@@ -133,9 +152,10 @@ def validate_entry(entry: dict[str, Any], expected_slug: str | None = None) -> l
         if nv is not None and (not isinstance(nv, (int, float)) or isinstance(nv, bool) or nv < 0):
             errors.append(f"scores.{nonneg} must be a non-negative number or null")
 
-    pv_flag = scores.get("parser_verified")
-    if pv_flag is not None and not isinstance(pv_flag, bool):
-        errors.append("scores.parser_verified must be a boolean")
+    for bflag in ("parser_verified", "engine_verified"):
+        bv = scores.get(bflag)
+        if bv is not None and not isinstance(bv, bool):
+            errors.append(f"scores.{bflag} must be a boolean")
 
     return errors
 
@@ -175,13 +195,30 @@ def load_entries(entries_dir: Path = DEFAULT_ENTRIES_DIR) -> tuple[list[dict[str
 
 def _sort_key(entry: dict[str, Any]) -> tuple[float, float, float, str]:
     s = entry["scores"]
+    hard_p = s.get("dax_bench_hard_v1_passed")
+    hard_t = s.get("dax_bench_hard_v1_total")
+    hard_pct = (hard_p / hard_t * 100.0) if (hard_p is not None and hard_t) else None
     bench = s.get("dax_bench_100_pass_at_1")
     repair = s.get("dax_bench_100_self_repair")
     l1 = s.get("l1_certified")
-    headline = float(bench if bench is not None else (repair if repair is not None else (l1 or 0.0)))
+    headline = float(
+        hard_pct
+        if hard_pct is not None
+        else (bench if bench is not None else (repair if repair is not None else (l1 or 0.0)))
+    )
     secondary = float(repair if repair is not None else (l1 or 0.0))
     params = float(entry.get("params_total_b") or 9999.0)
     return (-headline, -secondary, params, entry["id"])
+
+
+def _fmt_hard(scores: dict[str, Any]) -> str:
+    p = scores.get("dax_bench_hard_v1_passed")
+    t = scores.get("dax_bench_hard_v1_total")
+    if p is None or not t:
+        return "-"
+    lo, hi = wilson_ci_95(int(p), int(t))
+    badge = "Engine" if scores.get("engine_verified") else "Syntax"
+    return f"{p}/{t} ({lo:.0f}-{hi:.0f}% CI, {badge})"
 
 
 def _fmt_score(val: Any, denom: int = 100) -> str:
@@ -228,7 +265,7 @@ def render_leaderboard_markdown(entries: list[dict[str, Any]]) -> str:
         "",
         "## All models",
         "",
-        "| Model | Size | Quant | dax-bench-100 Pass@1 | +1-turn repair | Certified L1 / L2 | Speed / RAM | Licence | Contributor |",
+        "| Model | Size | Quant | DAX-Bench Hard v1 | dax-bench-100 Pass@1 | Certified L1 / L2 | Speed / RAM | Licence | Contributor |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for e in sorted_all:
@@ -237,10 +274,14 @@ def render_leaderboard_markdown(entries: list[dict[str, Any]]) -> str:
         l2 = _fmt_score(s.get("l2_certified"), 60)
         cert = f"{l1} / {l2}" if (l1 != "-" or l2 != "-") else "-"
         model_link = f"[{e['model_name']}]({e['model_url']})"
+        bench100 = _fmt_score(s.get("dax_bench_100_pass_at_1"), 100)
+        if s.get("dax_bench_100_self_repair") is not None:
+            rep = _fmt_score(s.get("dax_bench_100_self_repair"), 100)
+            bench100 = f"{bench100} ({rep} repair)" if bench100 != "-" else f"{rep} (repair)"
         lines.append(
             f"| {model_link} | {_fmt_params(e)} | `{e['quant']}` "
-            f"| {_fmt_score(s.get('dax_bench_100_pass_at_1'), 100)} "
-            f"| {_fmt_score(s.get('dax_bench_100_self_repair'), 100)} "
+            f"| {_fmt_hard(s)} "
+            f"| {bench100} "
             f"| {cert} | {_fmt_speed(s)} | {e['license']} | {e['contributor']} |"
         )
 
@@ -251,8 +292,8 @@ def render_leaderboard_markdown(entries: list[dict[str, Any]]) -> str:
             continue
         lines.append(f"### {SIZE_CLASS_LABELS[bucket]}")
         lines.append("")
-        lines.append("| Model | Type | Base | dax-bench-100 | Certified L1 | Hardware | Runtime |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| Model | Type | Base | DAX-Bench Hard v1 | dax-bench-100 | Certified L1 | Hardware | Runtime |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for e in group:
             s = e["scores"]
             bench = _fmt_score(s.get("dax_bench_100_pass_at_1"), 100)
@@ -261,7 +302,7 @@ def render_leaderboard_markdown(entries: list[dict[str, Any]]) -> str:
                 bench = f"{bench} ({rep} repair)" if bench != "-" else f"{rep} (repair)"
             lines.append(
                 f"| [{e['model_name']}]({e['model_url']}) | `{e['artifact_type']}` | `{e['base_model']}` "
-                f"| {bench} | {_fmt_score(s.get('l1_certified'), 100)} | {e['hardware']} | {e['runtime']} |"
+                f"| {_fmt_hard(s)} | {bench} | {_fmt_score(s.get('l1_certified'), 100)} | {e['hardware']} | {e['runtime']} |"
             )
         lines.append("")
 
@@ -269,6 +310,7 @@ def render_leaderboard_markdown(entries: list[dict[str, Any]]) -> str:
         [
             "## How scores are verified",
             "",
+            "- **DAX-Bench Hard v1:** Live Tabular / Microsoft Fabric engine execution across 24 adversarial tasks (80 query slices, exact BLANK vs 0) via `python3 -m dax_eval.hard_runner --mode live --out hard.json`. Reported with 95% Wilson confidence intervals and `Engine` vs `Syntax` badges (see [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md)).",
             "- **dax-bench-100:** Generated directly from `python3 -m dax_eval.runner --mode live --out run.json` on the 100-item clean-room suite (`benchmarks/dax_bench_100.json`), then packaged with `python3 -m dax_eval.leaderboard submit`.",
             "- **Certified L1 / L2:** Maintainer-certified live Tabular semantic engine scores documented in [MODEL_CARD.md](MODEL_CARD.md).",
             "- **CI checks:** `./eval.sh` runs `python3 -m dax_eval.leaderboard validate` on every pull request so every JSON entry and this table stay valid and in sync.",
@@ -299,32 +341,65 @@ def build_entry_from_run(
     sha256: str | None = None,
     notes: str = "",
 ) -> dict[str, Any]:
-    """Convert a live dax_eval.runner JSON payload into a validated leaderboard entry dict."""
-    if run_payload.get("mode") != "live":
-        raise ValueError("Input file must be a live dax_eval.runner result (mode == 'live').")
-    if int(run_payload.get("items_total", 0)) < 100:
-        raise ValueError(
-            f"Leaderboard submissions require the full 100-item suite (got items_total={run_payload.get('items_total')})."
-        )
-
-    pass_pct = round(float(run_payload.get("live_pass_rate", 0.0)) * 100.0, 2)
-    self_repair = int(run_payload.get("self_repair", 0))
+    """Convert a live dax_eval.runner or dax_eval.hard_runner JSON payload into a validated leaderboard entry dict."""
+    mode = run_payload.get("mode")
     size_class = infer_size_class(params_total_b, artifact_type)
 
-    scores: dict[str, Any] = {
-        "dax_bench_100_pass_at_1": pass_pct if self_repair == 0 else None,
-        "dax_bench_100_self_repair": pass_pct if self_repair > 0 else None,
-        "l1_certified": None,
-        "l2_certified": None,
-        "syntax_rate": round(float(run_payload.get("live_syntax_rate", 0.0)) * 100.0, 2),
-        "schema_ok_rate": round(float(run_payload.get("live_schema_ok_rate", 0.0)) * 100.0, 2),
-        "zero_iferror_rate": round(float(run_payload.get("live_zero_iferror_rate", 0.0)) * 100.0, 2),
-        "median_latency_ms": round(float(run_payload.get("live_median_latency_ms", 0.0)), 1),
-        "tok_per_sec": tok_per_sec if tok_per_sec is not None else run_payload.get("live_tok_per_sec"),
-        "ram_gib": ram_gib,
-        "parser_verified": bool(run_payload.get("syntax_checker_cmd")),
-        "by_category": run_payload.get("by_category", {}),
-    }
+    if mode in ("hard_live", "hard_grade"):
+        total = int(run_payload.get("items_total", 0))
+        if total < 18:
+            raise ValueError(
+                f"DAX-Bench Hard leaderboard submissions require at least 18 graded items (got items_total={total})."
+            )
+        passed = int(run_payload.get("passed", 0))
+        ff = run_payload.get("false_fix_rate")
+        fa = run_payload.get("false_answer_rate")
+        scores = {
+            "dax_bench_100_pass_at_1": None,
+            "dax_bench_100_self_repair": None,
+            "dax_bench_hard_v1_passed": passed,
+            "dax_bench_hard_v1_total": total,
+            "l1_certified": None,
+            "l2_certified": None,
+            "syntax_rate": round(float(run_payload.get("gate1_rate", 0.0)) * 100.0, 2),
+            "schema_ok_rate": None,
+            "zero_iferror_rate": round(float(run_payload.get("gate3_rate", 0.0)) * 100.0, 2),
+            "false_fix_rate": round(float(ff) * 100.0, 2) if ff is not None else None,
+            "false_answer_rate": round(float(fa) * 100.0, 2) if fa is not None else None,
+            "median_latency_ms": round(
+                float(run_payload.get("median_model_ms") or run_payload.get("median_engine_ms") or 0.0), 1
+            ),
+            "tok_per_sec": tok_per_sec if tok_per_sec is not None else run_payload.get("live_tok_per_sec"),
+            "ram_gib": ram_gib,
+            "parser_verified": bool(run_payload.get("syntax_checker_cmd")),
+            "engine_verified": bool(run_payload.get("engine_verified", False)),
+            "by_family": run_payload.get("by_family", {}),
+        }
+        suite_name = str(run_payload.get("suite") or "dax_bench_hard_v1")
+    elif mode == "live":
+        if int(run_payload.get("items_total", 0)) < 100:
+            raise ValueError(
+                f"Leaderboard submissions require the full 100-item suite (got items_total={run_payload.get('items_total')})."
+            )
+        pass_pct = round(float(run_payload.get("live_pass_rate", 0.0)) * 100.0, 2)
+        self_repair = int(run_payload.get("self_repair", 0))
+        scores = {
+            "dax_bench_100_pass_at_1": pass_pct if self_repair == 0 else None,
+            "dax_bench_100_self_repair": pass_pct if self_repair > 0 else None,
+            "l1_certified": None,
+            "l2_certified": None,
+            "syntax_rate": round(float(run_payload.get("live_syntax_rate", 0.0)) * 100.0, 2),
+            "schema_ok_rate": round(float(run_payload.get("live_schema_ok_rate", 0.0)) * 100.0, 2),
+            "zero_iferror_rate": round(float(run_payload.get("live_zero_iferror_rate", 0.0)) * 100.0, 2),
+            "median_latency_ms": round(float(run_payload.get("live_median_latency_ms", 0.0)), 1),
+            "tok_per_sec": tok_per_sec if tok_per_sec is not None else run_payload.get("live_tok_per_sec"),
+            "ram_gib": ram_gib,
+            "parser_verified": bool(run_payload.get("syntax_checker_cmd")),
+            "by_category": run_payload.get("by_category", {}),
+        }
+        suite_name = "dax_bench_100_v1"
+    else:
+        raise ValueError("Input file must be a live dax_eval.runner or dax_eval.hard_runner result JSON.")
 
     entry: dict[str, Any] = {
         "id": entry_id,
@@ -342,7 +417,7 @@ def build_entry_from_run(
         "date": date.today().isoformat(),
         "contributor": contributor,
         "verification": "community_submitted",
-        "benchmark_suite": "dax_bench_100_v1",
+        "benchmark_suite": suite_name,
         "scores": scores,
         "reproduce_cmd": reproduce_cmd,
     }

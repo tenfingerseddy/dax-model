@@ -1,15 +1,23 @@
-"""3-Gate execution harness for DAX-Bench Hard.
+"""3-Gate execution and live benchmark runner for DAX-Bench Hard.
 
 Gates:
   1. Syntax & AST check (built-in safety + optional tenfingerseddy/dax-parser JSONL server)
   2. Live Tabular / Microsoft Fabric engine execution via Power BI REST executeQueries
-     (verifies exact rows, exact BLANK vs 0 distinction, and 1e-6 numeric tolerance)
+     (verifies exact rows, exact BLANK vs 0 distinction, and 1e-5 numeric tolerance)
   3. Anti-pattern and engine latency checks
+
+Modes:
+  - materialize: execute gold_dax on live Fabric and populate exact expected_rows
+  - oracle: verify 100% gold pass and 100% buggy baseline rejection
+  - grade: grade a pre-generated predictions JSON file
+  - live: query any OpenAI-compatible model endpoint (with optional syntax-only self-repair,
+          concurrency, retries, and resume) and grade directly across Gates 1, 2, and 3
 """
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import math
 import os
@@ -34,8 +42,67 @@ from dax_eval.parser_bridge import (
     make_command_syntax_checker,
     make_jsonl_syntax_checker,
 )
+from dax_eval.runner import _chat_completion_with_usage
 
-DEFAULT_HARD_SUITE = Path(__file__).resolve().parent.parent / "benchmarks" / "hard" / "dax_bench_hard_v1.json"
+HARD_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "hard"
+DEFAULT_HARD_SUITE = HARD_DIR / "dax_bench_hard_v1.json"
+DEFAULT_SCHEMA_MD = HARD_DIR / "canonical_schema.md"
+
+HARD_SYSTEM_PROMPT = (
+    "You are an expert Microsoft Fabric and Power BI DAX engineer. "
+    "Reply with ONE valid JSON object only (no markdown fences, no prose outside JSON) with keys: "
+    '{"action": "...", "dax": "..." or null, "why": "short reason"}. '
+    "Allowed actions: "
+    "'author' (write a new DAX measure body expression), "
+    "'fix' (fix a buggy baseline measure body), "
+    "'optimize' (rewrite a slow baseline measure body), "
+    "'keep_baseline' (leave an already-correct baseline untouched; set dax to null), "
+    "'abstain_missing_schema' (the requirement cannot be satisfied from the schema without inventing columns or forbidden workarounds; set dax to null). "
+    "Never include a 'Measure =' header, never use EVALUATE/DEFINE, and never use IFERROR or ISERROR."
+)
+
+
+def wilson_ci_95(passed: int, total: int) -> tuple[float, float]:
+    """Return the 95% Wilson confidence interval in percentage points (0.0 to 100.0)."""
+    if total <= 0:
+        return 0.0, 0.0
+    z = 1.959963984540054
+    p = passed / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    margin = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    lo = max(0.0, (center - margin) * 100.0)
+    hi = min(100.0, (center + margin) * 100.0)
+    return round(lo, 1), round(hi, 1)
+
+
+def build_hard_messages(item: dict[str, Any], schema_text: str) -> list[dict[str, str]]:
+    """Build strict blind messages for one DAX-Bench Hard task (shared 5-action contract)."""
+    parts = [
+        "Canonical semantic model schema:",
+        schema_text.strip(),
+        "",
+        f"Task ID: {item['id']}",
+    ]
+    if item.get("measure_name"):
+        parts.append(f"Target measure: {item['measure_name']}")
+    if item.get("baseline_measures"):
+        parts.append("Existing related measures:")
+        for bm in item["baseline_measures"]:
+            if isinstance(bm, dict):
+                parts.append(f"- {bm.get('name', 'Measure')}: {bm.get('dax', '')}")
+            else:
+                parts.append(f"- {bm}")
+    if item.get("baseline_dax"):
+        parts.append("Existing baseline measure expression:")
+        parts.append(item["baseline_dax"])
+    parts.append("")
+    parts.append("Specification:")
+    parts.append(item["prompt"])
+    return [
+        {"role": "system", "content": HARD_SYSTEM_PROMPT},
+        {"role": "user", "content": "\n".join(parts)},
+    ]
 
 
 def _fab_execute_dax(workspace_id: str, dataset_id: str, dax_query: str) -> tuple[list[dict[str, Any]], float]:
@@ -205,6 +272,20 @@ def _render_slice_query(slice_obj: dict[str, Any], candidate_dax: str) -> str:
     return template.replace("{{CANDIDATE}}", candidate_dax)
 
 
+def _syntax_only_repair_issues(dax: str, external_syntax_fn: ExternalSyntaxFn | None) -> list[str]:
+    """SPEC Section 7: repair turns may show ONLY Gate 1 syntax/parser diagnostics, never engine results."""
+    candidate = strip_measure_header(dax)
+    issues: list[str] = []
+    ok, errs = check_dax_safety(candidate)
+    if not ok:
+        issues.extend(f"syntax: {e}" for e in errs)
+    if external_syntax_fn is not None and candidate.strip():
+        p_ok, p_diags = external_syntax_fn(candidate)
+        if not p_ok:
+            issues.extend(f"dax-parser: {d}" for d in p_diags)
+    return issues
+
+
 def grade_hard_item(
     item: dict[str, Any],
     action: str,
@@ -226,6 +307,8 @@ def grade_hard_item(
             "id": item["id"],
             "family": item["family"],
             "tier": item.get("tier", "hard"),
+            "expect_action": expect,
+            "got_action": got,
             "gate1_syntax": True,
             "gate2_engine": ok,
             "gate3_quality": True,
@@ -240,6 +323,8 @@ def grade_hard_item(
             "id": item["id"],
             "family": item["family"],
             "tier": item.get("tier", "hard"),
+            "expect_action": expect,
+            "got_action": got,
             "gate1_syntax": True,
             "gate2_engine": ok,
             "gate3_quality": True,
@@ -253,6 +338,8 @@ def grade_hard_item(
             "id": item["id"],
             "family": item["family"],
             "tier": item.get("tier", "hard"),
+            "expect_action": expect,
+            "got_action": got,
             "gate1_syntax": False,
             "gate2_engine": False,
             "gate3_quality": False,
@@ -262,7 +349,6 @@ def grade_hard_item(
         }
 
     candidate = strip_measure_header(str(dax))
-    # Gate 1: built-in safety + optional dax-parser
     g1_ok, g1_errs = check_dax_safety(candidate)
     if external_syntax_fn is not None:
         p_ok, p_diags = external_syntax_fn(candidate)
@@ -270,7 +356,6 @@ def grade_hard_item(
             g1_ok = False
             g1_errs = list(g1_errs) + [f"dax_parser:{d}" for d in p_diags]
 
-    # Gate 3: forbidden anti-patterns (IFERROR / KEEPFILTERS(time_intel))
     stripped = strip_dax_comments_and_strings(candidate)
     g3_errs: list[str] = []
     if IFERROR_RE.search(stripped):
@@ -279,7 +364,6 @@ def grade_hard_item(
         g3_errs.append("keepfilters_time_intel_trap")
     g3_ok = len(g3_errs) == 0
 
-    # Gate 2: live Tabular / Fabric engine execution across every adversarial slice
     g2_ok = True
     g2_errs: list[str] = []
     total_engine_ms = 0.0
@@ -320,6 +404,8 @@ def grade_hard_item(
         "id": item["id"],
         "family": item["family"],
         "tier": item.get("tier", "hard"),
+        "expect_action": expect,
+        "got_action": got,
         "gate1_syntax": g1_ok,
         "gate2_engine": g2_ok,
         "gate3_quality": g3_ok,
@@ -327,6 +413,213 @@ def grade_hard_item(
         "engine_ms": round(total_engine_ms, 1),
         "reason": "ok" if passed else "; ".join(reasons),
     }
+
+
+def summarize_hard_results(
+    records: list[dict[str, Any]],
+    *,
+    mode: str,
+    model: str | None = None,
+    self_repair: int = 0,
+    engine_verified: bool = True,
+    syntax_checker_cmd: str | None = None,
+) -> dict[str, Any]:
+    """Compute SPEC Section 7 summary metrics: pass rate, 95% Wilson CI, false fix/answer rates, and breakdowns."""
+    n = len(records)
+    passed = sum(1 for r in records if r["passed"])
+    g1 = sum(1 for r in records if r["gate1_syntax"])
+    g2 = sum(1 for r in records if r["gate2_engine"])
+    g3 = sum(1 for r in records if r["gate3_quality"])
+    ci_lo, ci_hi = wilson_ci_95(passed, n)
+
+    keep_rows = [r for r in records if r.get("expect_action") == "keep_baseline"]
+    abstain_rows = [r for r in records if r.get("expect_action") == "abstain_missing_schema"]
+    false_fix = (
+        round(sum(1 for r in keep_rows if not r["passed"]) / len(keep_rows), 4) if keep_rows else None
+    )
+    false_ans = (
+        round(sum(1 for r in abstain_rows if not r["passed"]) / len(abstain_rows), 4)
+        if abstain_rows
+        else None
+    )
+
+    by_fam: dict[str, dict[str, int]] = {}
+    by_tier: dict[str, dict[str, int]] = {}
+    for r in records:
+        fslot = by_fam.setdefault(r["family"], {"total": 0, "passed": 0})
+        fslot["total"] += 1
+        if r["passed"]:
+            fslot["passed"] += 1
+        tslot = by_tier.setdefault(r.get("tier", "hard"), {"total": 0, "passed": 0})
+        tslot["total"] += 1
+        if r["passed"]:
+            tslot["passed"] += 1
+
+    eng_lat = [float(r["engine_ms"]) for r in records if r.get("engine_ms", 0) > 0]
+    mod_lat = [float(r["model_latency_ms"]) for r in records if r.get("model_latency_ms", 0) > 0]
+    tot_tokens = sum(int(r.get("completion_tokens") or 0) for r in records)
+    tot_mod_s = sum(mod_lat) / 1000.0
+    tok_s = round(tot_tokens / tot_mod_s, 2) if (tot_tokens > 0 and tot_mod_s > 0) else None
+
+    out: dict[str, Any] = {
+        "mode": mode,
+        "suite": "dax_bench_hard_v1",
+        "model": model,
+        "self_repair": self_repair,
+        "engine_verified": engine_verified,
+        "syntax_checker_cmd": syntax_checker_cmd,
+        "items_total": n,
+        "passed": passed,
+        "pass_rate": round(passed / n, 4) if n else 0.0,
+        "pass_pct": round((passed / n) * 100.0, 1) if n else 0.0,
+        "wilson_95_ci_pct": [ci_lo, ci_hi],
+        "gate1_rate": round(g1 / n, 4) if n else 0.0,
+        "gate2_rate": round(g2 / n, 4) if n else 0.0,
+        "gate3_rate": round(g3 / n, 4) if n else 0.0,
+        "false_fix_rate": false_fix,
+        "false_answer_rate": false_ans,
+        "median_engine_ms": round(statistics.median(eng_lat), 1) if eng_lat else 0.0,
+        "median_model_ms": round(statistics.median(mod_lat), 1) if mod_lat else 0.0,
+        "live_tok_per_sec": tok_s,
+        "by_tier": by_tier,
+        "by_family": by_fam,
+        "records": records,
+    }
+    return out
+
+
+def run_hard_live(
+    items: list[dict[str, Any]],
+    *,
+    schema_text: str,
+    base_url: str,
+    model: str,
+    max_tokens: int = 2048,
+    temperature: float = 0.0,
+    api_key: str | None = None,
+    self_repair: int = 0,
+    concurrency: int = 1,
+    retries: int = 2,
+    workspace_id: str | None = None,
+    dataset_id: str | None = None,
+    access_token: str | None = None,
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+    syntax_checker_cmd: str | None = None,
+    run_engine: bool = True,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
+) -> dict[str, Any]:
+    """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard."""
+    done_by_id: dict[str, dict[str, Any]] = {}
+    if resume and checkpoint_path and checkpoint_path.is_file():
+        try:
+            prior = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            for rec in prior.get("records", []):
+                if isinstance(rec, dict) and "id" in rec and "passed" in rec:
+                    done_by_id[rec["id"]] = rec
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    pending = [it for it in items if it["id"] not in done_by_id]
+    order = {it["id"]: idx for idx, it in enumerate(items)}
+
+    def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
+        messages = build_hard_messages(item, schema_text)
+        total_ms = 0.0
+        total_tokens = 0
+        rounds = 0
+        action, dax, why = "parse_error", None, ""
+
+        for attempt in range(max(0, self_repair) + 1):
+            rounds = attempt + 1
+            raw, ms, comp_tokens = _chat_completion_with_usage(
+                base_url=base_url,
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                api_key=api_key,
+                retries=retries,
+            )
+            total_ms += ms
+            total_tokens += comp_tokens
+            action, dax, why = extract_candidate(raw)
+
+            if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
+                break
+
+            if action == "parse_error" or not dax:
+                issues = ["Return one valid JSON object with action, dax, and why."]
+            else:
+                issues = _syntax_only_repair_issues(dax, external_syntax_fn)
+
+            if not issues:
+                break
+
+            feedback = (
+                "Your previous DAX had syntax diagnostics. Fix only these syntax issues and reply with ONE JSON object:\n"
+                + "\n".join(f"- {m}" for m in issues)
+            )
+            messages = list(messages) + [
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": feedback},
+            ]
+
+        res = grade_hard_item(
+            item,
+            action,
+            dax,
+            workspace_id=workspace_id,
+            dataset_id=dataset_id,
+            access_token=access_token,
+            external_syntax_fn=external_syntax_fn,
+            run_engine=run_engine,
+        )
+        res["rounds"] = rounds
+        res["model_latency_ms"] = round(total_ms, 1)
+        res["completion_tokens"] = total_tokens
+        res["dax"] = dax
+        res["why"] = why
+        return res
+
+    def _ordered() -> list[dict[str, Any]]:
+        return [done_by_id[it["id"]] for it in items if it["id"] in done_by_id]
+
+    def _save() -> None:
+        if checkpoint_path is None:
+            return
+        snap = summarize_hard_results(
+            _ordered(),
+            mode="hard_live",
+            model=model,
+            self_repair=self_repair,
+            engine_verified=run_engine,
+            syntax_checker_cmd=syntax_checker_cmd,
+        )
+        checkpoint_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+
+    workers = max(1, int(concurrency))
+    if workers == 1 or len(pending) <= 1:
+        for item in pending:
+            done_by_id[item["id"]] = _eval_one(item)
+            _save()
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_eval_one, item): item["id"] for item in pending}
+            for fut in as_completed(futs):
+                rec = fut.result()
+                done_by_id[rec["id"]] = rec
+                _save()
+
+    ordered = sorted(_ordered(), key=lambda r: order.get(r["id"], 999999))
+    return summarize_hard_results(
+        ordered,
+        mode="hard_live",
+        model=model,
+        self_repair=self_repair,
+        engine_verified=run_engine,
+        syntax_checker_cmd=syntax_checker_cmd,
+    )
 
 
 def materialize_gold_expected(
@@ -360,13 +653,24 @@ def materialize_gold_expected(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="3-Gate execution runner for DAX-Bench Hard.")
-    ap.add_argument("--mode", choices=["materialize", "oracle", "grade"], default="oracle")
+    ap = argparse.ArgumentParser(description="3-Gate execution and live runner for DAX-Bench Hard.")
+    ap.add_argument("--mode", choices=["materialize", "oracle", "grade", "live"], default="oracle")
     ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
+    ap.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA_MD)
     ap.add_argument("--workspace-id", default=os.environ.get("DAX_HARD_WORKSPACE_ID"))
     ap.add_argument("--dataset-id", default=os.environ.get("DAX_HARD_DATASET_ID"))
     ap.add_argument("--access-token", default=os.environ.get("POWERBI_ACCESS_TOKEN"))
     ap.add_argument("--predictions", type=Path, default=None, help="JSON map {task_id: {action, dax, why} or raw text}")
+    ap.add_argument("--base-url", default="http://127.0.0.1:8080")
+    ap.add_argument("--model", default="dax-model")
+    ap.add_argument("--api-key", default=None)
+    ap.add_argument("--max-tokens", type=int, default=2048)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--self-repair", type=int, default=0, help="Syntax-only repair turns (never leaks engine results)")
+    ap.add_argument("--concurrency", type=int, default=1)
+    ap.add_argument("--retries", type=int, default=2)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--syntax-checker-cmd", default=os.environ.get("DAX_PARSER_CMD"))
     ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
     ap.add_argument("--no-engine", action="store_true", help="Run Gate 1 + Gate 3 offline checks only")
@@ -374,13 +678,20 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     suite = json.loads(args.suite.read_text(encoding="utf-8"))
+    items = list(suite["items"])
+    if args.limit > 0:
+        items = items[: args.limit]
+
     ext_fn: ExternalSyntaxFn | None = None
+    syntax_label: str | None = None
     closable = None
     if args.syntax_checker_server:
         closable = make_jsonl_syntax_checker(args.syntax_checker_server)
         ext_fn = closable
+        syntax_label = args.syntax_checker_server
     elif args.syntax_checker_cmd:
         ext_fn = make_command_syntax_checker(args.syntax_checker_cmd)
+        syntax_label = args.syntax_checker_cmd
 
     try:
         if args.mode == "materialize":
@@ -404,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
             base_checked = 0
             base_rejected = 0
             base_survivors = []
-            for item in suite["items"]:
+            for item in items:
                 r = grade_hard_item(
                     item,
                     item["expect_action"],
@@ -450,12 +761,38 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(summary))
             return 0 if (passed == n and len(base_survivors) == 0) else 1
 
+        if args.mode == "live":
+            schema_text = args.schema.read_text(encoding="utf-8")
+            summary = run_hard_live(
+                items,
+                schema_text=schema_text,
+                base_url=args.base_url,
+                model=args.model,
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                api_key=args.api_key,
+                self_repair=args.self_repair,
+                concurrency=args.concurrency,
+                retries=args.retries,
+                workspace_id=args.workspace_id,
+                dataset_id=args.dataset_id,
+                access_token=args.access_token,
+                external_syntax_fn=ext_fn,
+                syntax_checker_cmd=syntax_label,
+                run_engine=not args.no_engine,
+                checkpoint_path=args.out,
+                resume=args.resume,
+            )
+            if args.out:
+                args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps({k: v for k, v in summary.items() if k != "records"}))
+            return 0
+
         if not args.predictions:
             raise SystemExit("--predictions is required for --mode grade")
         preds = json.loads(args.predictions.read_text(encoding="utf-8"))
         records = []
-        latencies = []
-        for item in suite["items"]:
+        for item in items:
             raw = preds.get(item["id"])
             if isinstance(raw, dict):
                 action = str(raw.get("action") or "")
@@ -475,32 +812,15 @@ def main(argv: list[str] | None = None) -> int:
                 run_engine=not args.no_engine,
             )
             records.append(r)
-            if r["engine_ms"] > 0:
-                latencies.append(r["engine_ms"])
 
-        n = len(records)
-        passed = sum(1 for r in records if r["passed"])
-        g1 = sum(1 for r in records if r["gate1_syntax"])
-        g2 = sum(1 for r in records if r["gate2_engine"])
-        g3 = sum(1 for r in records if r["gate3_quality"])
-        by_fam: dict[str, dict[str, int]] = {}
-        for r in records:
-            slot = by_fam.setdefault(r["family"], {"total": 0, "passed": 0})
-            slot["total"] += 1
-            if r["passed"]:
-                slot["passed"] += 1
-        summary = {
-            "mode": "hard_grade",
-            "items_total": n,
-            "passed": passed,
-            "pass_rate": round(passed / n, 4) if n else 0.0,
-            "gate1_rate": round(g1 / n, 4) if n else 0.0,
-            "gate2_rate": round(g2 / n, 4) if n else 0.0,
-            "gate3_rate": round(g3 / n, 4) if n else 0.0,
-            "median_engine_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
-            "by_family": by_fam,
-            "records": records,
-        }
+        summary = summarize_hard_results(
+            records,
+            mode="hard_grade",
+            model=args.model,
+            self_repair=args.self_repair,
+            engine_verified=not args.no_engine,
+            syntax_checker_cmd=syntax_label,
+        )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({k: v for k, v in summary.items() if k != "records"}))

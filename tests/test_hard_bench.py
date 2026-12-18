@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 from pathlib import Path
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks" / "hard"))
 from build_model import build_tmdl_model  # noqa: E402
-from dax_eval.hard_runner import compare_tables, grade_hard_item  # noqa: E402
+from dax_eval.hard_runner import (  # noqa: E402
+    DEFAULT_HARD_SUITE,
+    DEFAULT_SCHEMA_MD,
+    compare_tables,
+    grade_hard_item,
+    run_hard_live,
+    wilson_ci_95,
+)
+from dax_eval.leaderboard import build_entry_from_run, validate_entry  # noqa: E402
 
 
 def test_compare_tables_preserves_blank_vs_zero_and_tolerance() -> None:
@@ -93,3 +103,140 @@ def test_grade_hard_item_offline_gates_abstain_restraint_and_iferror() -> None:
         run_engine=False,
     )
     assert good_res["passed"]
+
+
+def test_wilson_ci_95_and_hard_leaderboard_submit() -> None:
+    lo_24, hi_24 = wilson_ci_95(24, 24)
+    assert 85.0 <= lo_24 <= 87.0 and hi_24 == 100.0
+    lo_16, hi_16 = wilson_ci_95(16, 18)
+    assert 66.0 <= lo_16 <= 68.0 and 96.0 <= hi_16 <= 98.0
+    assert wilson_ci_95(0, 0) == (0.0, 0.0)
+
+    hard_run = {
+        "mode": "hard_live",
+        "suite": "dax_bench_hard_v1",
+        "model": "community-dax-14b",
+        "self_repair": 0,
+        "engine_verified": True,
+        "syntax_checker_cmd": "dax-parse-jsonl",
+        "items_total": 24,
+        "passed": 19,
+        "gate1_rate": 1.0,
+        "gate2_rate": 0.7917,
+        "gate3_rate": 1.0,
+        "false_fix_rate": 0.0,
+        "false_answer_rate": 0.5,
+        "median_model_ms": 1450.2,
+        "live_tok_per_sec": 18.4,
+        "by_family": {"expanded_table_allexcept": {"total": 1, "passed": 1}},
+    }
+    entry = build_entry_from_run(
+        hard_run,
+        entry_id="community-dax-14b-q4km",
+        model_name="Community DAX 14B",
+        model_url="https://huggingface.co/example/community-dax-14b",
+        base_model="Qwen/Qwen3-14B",
+        artifact_type="standalone",
+        params_total_b=14,
+        params_active_b=14,
+        quant="Q4_K_M",
+        license_name="Apache-2.0",
+        hardware="RTX 4090 24 GB",
+        runtime="llama.cpp",
+        contributor="@example",
+        reproduce_cmd="python3 -m dax_eval.hard_runner --mode live --base-url http://127.0.0.1:8080 --model community-dax-14b",
+    )
+    assert entry["size_class"] == "workstation"
+    assert entry["scores"]["dax_bench_hard_v1_passed"] == 19
+    assert entry["scores"]["dax_bench_hard_v1_total"] == 24
+    assert entry["scores"]["engine_verified"] is True
+    assert entry["scores"]["false_answer_rate"] == 50.0
+    assert entry["scores"]["tok_per_sec"] == 18.4
+    assert validate_entry(entry, expected_slug="community-dax-14b-q4km") == []
+
+
+def test_run_hard_live_syntax_repair_behaviour_rates_and_resume(tmp_path: Path) -> None:
+    suite = json.loads(DEFAULT_HARD_SUITE.read_text(encoding="utf-8"))
+    by_id = {it["id"]: it for it in suite["items"]}
+    sample = [by_id["ASTRA-01"], by_id["FABLE-06"], by_id["FABLE-07"]]
+    schema_text = DEFAULT_SCHEMA_MD.read_text(encoding="utf-8")
+
+    # ASTRA-01 fails turn 1 with unbalanced paren, then repairs cleanly on turn 2.
+    # FABLE-06 correctly keeps baseline; FABLE-07 falsely writes DAX (false_answer_rate = 1.0).
+    state = {"lock": threading.Lock(), "calls": 0, "astra_attempts": 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            req_body = json.loads(self.rfile.read(length).decode("utf-8"))
+            first_user = req_body["messages"][1]["content"]
+            with state["lock"]:
+                state["calls"] += 1
+                if "Task ID: ASTRA-01" in first_user:
+                    state["astra_attempts"] += 1
+                    if state["astra_attempts"] == 1:
+                        content = json.dumps({"action": "author", "dax": "SUM('Sales'[Quantity]", "why": "unbalanced"})
+                    else:
+                        # Confirm repair feedback only shows syntax issues, never engine results
+                        assert "syntax diagnostics" in req_body["messages"][-1]["content"]
+                        content = json.dumps({"action": "author", "dax": sample[0]["gold_dax"], "why": "fixed"})
+                elif "Task ID: FABLE-06" in first_user:
+                    content = json.dumps({"action": "keep_baseline", "dax": None, "why": "already valid"})
+                else:
+                    content = json.dumps({"action": "author", "dax": "SUM('Budget'[BudgetAmount])", "why": "wrong"})
+
+            body = json.dumps(
+                {
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"completion_tokens": 48},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    ckpt = tmp_path / "hard_ckpt.json"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        res1 = run_hard_live(
+            sample,
+            schema_text=schema_text,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-hard-live",
+            self_repair=1,
+            concurrency=1,
+            run_engine=False,
+            checkpoint_path=ckpt,
+            resume=False,
+        )
+        calls_first = state["calls"]
+        res2 = run_hard_live(
+            sample,
+            schema_text=schema_text,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-hard-live",
+            self_repair=1,
+            concurrency=1,
+            run_engine=False,
+            checkpoint_path=ckpt,
+            resume=True,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res1["passed"] == 2 and res1["items_total"] == 3
+    assert res1["records"][0]["rounds"] == 2 and res1["records"][0]["passed"]
+    assert res1["false_fix_rate"] == 0.0
+    assert res1["false_answer_rate"] == 1.0
+    assert res1["live_tok_per_sec"] is not None and res1["live_tok_per_sec"] > 0
+    assert calls_first == 4  # 2 for ASTRA-01 + 1 for FABLE-06 + 1 for FABLE-07
+    assert state["calls"] == calls_first  # resume made zero extra HTTP requests
+    assert res2["passed"] == 2

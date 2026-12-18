@@ -6,9 +6,12 @@ Want to add your own fine-tune, LoRA, quantization, or open baseline? Follow the
 
 ## All models
 
-| Model | Size | Quant | dax-bench-100 Pass@1 | +1-turn repair | Certified L1 / L2 | Speed / RAM | Licence | Contributor |
+| Model | Size | Quant | DAX-Bench Hard v1 | dax-bench-100 Pass@1 | Certified L1 / L2 | Speed / RAM | Licence | Contributor |
 |---|---|---|---|---|---|---|---|---|
+| [Claude Fable 5.2 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 24/24 (86-100% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
+| [Codex Astra 6.3 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 24/24 (86-100% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
 | [dax-model Qwen4-35B-A3B LoRA v3](https://huggingface.co/tenfingers/dax-model) | 35B (3B active) | `UD-IQ4_XS + 77 MiB LoRA` | - | - | 92/100 / 48/60 | 8.29 tok/s, 23.20 GiB | Apache-2.0 | @tenfingerseddy |
+| [Gemini 4 Neon (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 16/18 (67-97% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
 | [dax-model Qwen3-4B Starter](https://huggingface.co/tenfingers/dax-model) | 4B | `Q4_K_M (2.33 GiB)` | - | - | 71/100 / - | 4.89 tok/s, 4.45 GiB | Apache-2.0 | @tenfingerseddy |
 | [Qwen4-35B-A3B (untrained base)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B (3B active) | `UD-IQ4_XS` | - | - | 49/100 / 24/60 | 8.29 tok/s, 23.20 GiB | Apache-2.0 | @tenfingerseddy |
 | [Qwen3-4B (untrained base)](https://huggingface.co/Qwen/Qwen3-4B) | 4B | `Q4_K_M` | - | - | 43/100 / - | 4.89 tok/s, 4.45 GiB | Apache-2.0 | @tenfingerseddy |
@@ -17,20 +20,29 @@ Want to add your own fine-tune, LoRA, quantization, or open baseline? Follow the
 
 ### Edge and laptop (<= 4B total)
 
-| Model | Type | Base | dax-bench-100 | Certified L1 | Hardware | Runtime |
-|---|---|---|---|---|---|---|
-| [dax-model Qwen3-4B Starter](https://huggingface.co/tenfingers/dax-model) | `standalone` | `Qwen/Qwen3-4B` | - | 71/100 | 2-core CPU (4.45 GiB RAM) | llama.cpp |
-| [Qwen3-4B (untrained base)](https://huggingface.co/Qwen/Qwen3-4B) | `base` | `Qwen/Qwen3-4B` | - | 43/100 | 2-core CPU (4.45 GiB RAM) | llama.cpp |
+| Model | Type | Base | DAX-Bench Hard v1 | dax-bench-100 | Certified L1 | Hardware | Runtime |
+|---|---|---|---|---|---|---|---|
+| [dax-model Qwen3-4B Starter](https://huggingface.co/tenfingers/dax-model) | `standalone` | `Qwen/Qwen3-4B` | - | - | 71/100 | 2-core CPU (4.45 GiB RAM) | llama.cpp |
+| [Qwen3-4B (untrained base)](https://huggingface.co/Qwen/Qwen3-4B) | `base` | `Qwen/Qwen3-4B` | - | - | 43/100 | 2-core CPU (4.45 GiB RAM) | llama.cpp |
 
 ### Flagship (> 16B total)
 
-| Model | Type | Base | dax-bench-100 | Certified L1 | Hardware | Runtime |
-|---|---|---|---|---|---|---|
-| [dax-model Qwen4-35B-A3B LoRA v3](https://huggingface.co/tenfingers/dax-model) | `lora` | `unsloth/Qwen4-35B-A3B-GGUF` | - | 92/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
-| [Qwen4-35B-A3B (untrained base)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | `base` | `unsloth/Qwen4-35B-A3B-GGUF` | - | 49/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
+| Model | Type | Base | DAX-Bench Hard v1 | dax-bench-100 | Certified L1 | Hardware | Runtime |
+|---|---|---|---|---|---|---|---|
+| [dax-model Qwen4-35B-A3B LoRA v3](https://huggingface.co/tenfingers/dax-model) | `lora` | `unsloth/Qwen4-35B-A3B-GGUF` | - | - | 92/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
+| [Qwen4-35B-A3B (untrained base)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | `base` | `unsloth/Qwen4-35B-A3B-GGUF` | - | - | 49/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
+
+### Frontier / API reference
+
+| Model | Type | Base | DAX-Bench Hard v1 | dax-bench-100 | Certified L1 | Hardware | Runtime |
+|---|---|---|---|---|---|---|---|
+| [Claude Fable 5.2 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | `api` | `claude-fable-5-2` | 24/24 (86-100% CI, Engine) | - | - | Cloud API | Claude Code |
+| [Codex Astra 6.3 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | `api` | `gpt-6.3-astra` | 24/24 (86-100% CI, Engine) | - | - | Cloud API | Codex CLI |
+| [Gemini 4 Neon (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | `api` | `gemini-4-neon-high` | 16/18 (67-97% CI, Engine) | - | - | Cloud API | Antigravity CLI |
 
 ## How scores are verified
 
+- **DAX-Bench Hard v1:** Live Tabular / Microsoft Fabric engine execution across 24 adversarial tasks (80 query slices, exact BLANK vs 0) via `python3 -m dax_eval.hard_runner --mode live --out hard.json`. Reported with 95% Wilson confidence intervals and `Engine` vs `Syntax` badges (see [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md)).
 - **dax-bench-100:** Generated directly from `python3 -m dax_eval.runner --mode live --out run.json` on the 100-item clean-room suite (`benchmarks/dax_bench_100.json`), then packaged with `python3 -m dax_eval.leaderboard submit`.
 - **Certified L1 / L2:** Maintainer-certified live Tabular semantic engine scores documented in [MODEL_CARD.md](MODEL_CARD.md).
 - **CI checks:** `./eval.sh` runs `python3 -m dax_eval.leaderboard validate` on every pull request so every JSON entry and this table stay valid and in sync.

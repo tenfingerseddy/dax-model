@@ -36,7 +36,7 @@ for rel in tracked:
         errors.append(f"file_over_1mib:{rel}:{sz}")
 
 # Check required docs and zero em/en dashes
-required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md", "LEADERBOARD.md", "CONTRIBUTING.md", "benchmarks/hard/SPEC.md", "benchmarks/hard/CALIBRATION_2026-12-18.md"]
+required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md", "LEADERBOARD.md", "CONTRIBUTING.md", "benchmarks/hard/SPEC.md", "benchmarks/hard/CALIBRATION_2026-12-18.md", "benchmarks/hard/canonical_schema.md"]
 for name in required_docs:
     p = root / name
     if not p.is_file():

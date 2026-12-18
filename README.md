@@ -97,14 +97,18 @@ python3 benchmarks/hard/build_model.py --out benchmarks/hard/model --seed 0
 # 2. Import and refresh in your Microsoft Fabric workspace (or open in Power BI Desktop)
 fab import "<YourWorkspace>.Workspace/dax-bench-hard.SemanticModel" -i benchmarks/hard/model -f
 
-# 3. Grade any model's predictions through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3 (anti-patterns)
+# 3. Run any live OpenAI-compatible model directly through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3
 python3 -m dax_eval.hard_runner \
-  --mode grade \
-  --suite benchmarks/hard/dax_bench_hard_v1.json \
-  --predictions my_preds.json \
+  --mode live \
+  --base-url http://127.0.0.1:8080 \
+  --model dax-model \
   --workspace-id <WORKSPACE_ID> \
   --dataset-id <DATASET_ID> \
-  --syntax-checker-server "dax-parse-jsonl"
+  --syntax-checker-server "dax-parse-jsonl" \
+  --out hard_run.json
+
+# 4. Submit your live DAX-Bench Hard result directly to LEADERBOARD.md
+python3 -m dax_eval.leaderboard submit hard_run.json --id my-dax-model ... --write-leaderboard
 ```
 
 Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and the December 2026 3-model blind calibration findings (`Astra 6.3`, `Fable 5.2`, `Neon 4`).
