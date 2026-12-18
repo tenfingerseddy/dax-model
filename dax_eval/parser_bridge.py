@@ -1,16 +1,21 @@
 """Optional external DAX syntax verifier bridge (for example tenfingerseddy/dax-parser).
 
-Any external parser command accepts a DAX expression on stdin and either:
-  1. Prints JSON: {"ok": true, "diagnostics": []}
-     (each diagnostic may be a string or an object with code/line/span/message), or
-  2. Exits 0 for valid syntax and non-zero with error text on stdout/stderr.
+Two wire modes are supported:
+  1. Per-expression command (`make_command_syntax_checker`):
+     Pipes raw DAX on stdin and reads JSON `{"ok": true, "diagnostics": []}` (or exit code).
+  2. Persistent JSONL server (`make_jsonl_syntax_checker`):
+     Keeps one long-lived parser process open (eliminating .NET/JVM startup overhead),
+     sending one `{"expr": "..."}` JSON line per expression and reading one
+     `{"ok": true, "diagnostics": []}` JSON line back.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import shlex
 import subprocess
+import threading
 from typing import Any, Callable
 
 ExternalSyntaxFn = Callable[[str], tuple[bool, list[str]]]
@@ -30,8 +35,18 @@ def _format_diagnostic(item: Any) -> str:
     return str(item)
 
 
+def _parse_json_response(line: str, fallback_rc: int = 1) -> tuple[bool, list[str]]:
+    payload = json.loads(line)
+    ok = bool(payload.get("ok", fallback_rc == 0))
+    raw_diags = payload.get("diagnostics") or []
+    diags = [_format_diagnostic(d) for d in raw_diags if d]
+    if not ok and not diags:
+        diags = [f"external_parser_failed(exit={fallback_rc})"]
+    return ok, diags
+
+
 def make_command_syntax_checker(cmd: str, timeout_s: float = 15.0) -> ExternalSyntaxFn:
-    """Wrap an external CLI command (such as a dax-parser wrapper) as a syntax verifier."""
+    """Wrap an external one-shot CLI command (such as a dax-parser wrapper) as a syntax verifier."""
     argv = shlex.split(cmd)
     if not argv:
         raise ValueError("syntax checker command must not be empty")
@@ -54,13 +69,7 @@ def make_command_syntax_checker(cmd: str, timeout_s: float = 15.0) -> ExternalSy
         out = (proc.stdout or "").strip()
         if out.startswith("{"):
             try:
-                payload = json.loads(out)
-                ok = bool(payload.get("ok", proc.returncode == 0))
-                raw_diags = payload.get("diagnostics") or []
-                diags = [_format_diagnostic(d) for d in raw_diags if d]
-                if not ok and not diags:
-                    diags = [f"external_parser_failed(exit={proc.returncode})"]
-                return ok, diags
+                return _parse_json_response(out, fallback_rc=proc.returncode)
             except json.JSONDecodeError:
                 pass
 
@@ -70,3 +79,77 @@ def make_command_syntax_checker(cmd: str, timeout_s: float = 15.0) -> ExternalSy
         return False, [line.strip() for line in err.splitlines() if line.strip()][:5]
 
     return _check
+
+
+class JsonlSyntaxChecker:
+    """Thread-safe persistent JSONL parser worker for high-throughput syntax verification."""
+
+    def __init__(self, cmd: str) -> None:
+        self._argv = shlex.split(cmd)
+        if not self._argv:
+            raise ValueError("syntax checker server command must not be empty")
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        atexit.register(self.close)
+
+    def _ensure_started(self) -> subprocess.Popen[str]:
+        if self._proc is None or self._proc.poll() is not None:
+            self._proc = subprocess.Popen(
+                self._argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+        return self._proc
+
+    def __call__(self, expr: str) -> tuple[bool, list[str]]:
+        with self._lock:
+            try:
+                proc = self._ensure_started()
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(json.dumps({"expr": expr}) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+            except OSError as exc:
+                self.close()
+                return False, [f"external_parser_io_error({exc})"]
+
+            if not line:
+                err = ""
+                if self._proc is not None and self._proc.stderr is not None:
+                    err = self._proc.stderr.read().strip()
+                self.close()
+                return False, [err or "external_parser_eof"]
+
+            try:
+                return _parse_json_response(line.strip(), fallback_rc=1)
+            except json.JSONDecodeError as exc:
+                return False, [f"external_parser_bad_json({exc})"]
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    def __enter__(self) -> JsonlSyntaxChecker:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def make_jsonl_syntax_checker(cmd: str) -> JsonlSyntaxChecker:
+    """Create a persistent thread-safe JSONL syntax checker process."""
+    return JsonlSyntaxChecker(cmd)

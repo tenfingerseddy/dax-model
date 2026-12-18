@@ -23,8 +23,9 @@ python3 -m dax_eval.runner \
 ```
 
 Optional:
+- Add `--concurrency 4 --resume` to run faster against GPU or API endpoints and checkpoint after every item so interrupted runs never lose progress.
 - Add `--self-repair 1` to benchmark 1-turn syntax and static-check repair.
-- Add `--syntax-checker-cmd "<cmd>"` (for example a wrapper around [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser)) to enforce full compiler grammar checks during grading and self-repair.
+- Add `--syntax-checker-server "<cmd>"` (persistent JSONL worker) or `--syntax-checker-cmd "<cmd>"` (one-shot stdin) around [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser) to enforce full compiler grammar checks during grading and self-repair.
 
 ### 2. Generate your leaderboard entry and update `LEADERBOARD.md`
 

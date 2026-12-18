@@ -320,7 +320,7 @@ def build_entry_from_run(
         "schema_ok_rate": round(float(run_payload.get("live_schema_ok_rate", 0.0)) * 100.0, 2),
         "zero_iferror_rate": round(float(run_payload.get("live_zero_iferror_rate", 0.0)) * 100.0, 2),
         "median_latency_ms": round(float(run_payload.get("live_median_latency_ms", 0.0)), 1),
-        "tok_per_sec": tok_per_sec,
+        "tok_per_sec": tok_per_sec if tok_per_sec is not None else run_payload.get("live_tok_per_sec"),
         "ram_gib": ram_gib,
         "parser_verified": bool(run_payload.get("syntax_checker_cmd")),
         "by_category": run_payload.get("by_category", {}),

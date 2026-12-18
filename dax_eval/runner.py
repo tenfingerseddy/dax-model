@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
 import statistics
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -22,10 +24,70 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
-from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker
+from dax_eval.parser_bridge import (
+    ExternalSyntaxFn,
+    make_command_syntax_checker,
+    make_jsonl_syntax_checker,
+)
 from dax_eval.prompts import build_messages
 
 DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
+TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+
+
+def _chat_completion_with_usage(
+    base_url: str,
+    model: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    temperature: float,
+    api_key: str | None = None,
+    timeout_s: float = 180.0,
+    retries: int = 2,
+    retry_base_s: float = 0.5,
+) -> tuple[str, float, int]:
+    """Send one OpenAI-compatible /v1/chat/completions request with transient retries.
+
+    Returns (content, elapsed_ms, completion_tokens).
+    """
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "seed": 42,
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    data = json.dumps(payload).encode("utf-8")
+    url = f"{base_url.rstrip('/')}/v1/chat/completions"
+
+    last_exc: Exception | None = None
+    for attempt in range(max(0, retries) + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            msg = body["choices"][0]["message"]
+            content = (msg.get("content") or "").strip()
+            usage = body.get("usage") or {}
+            comp_tokens = int(usage.get("completion_tokens") or 0)
+            return content, elapsed_ms, comp_tokens
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in TRANSIENT_HTTP_CODES or attempt >= retries:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+        time.sleep(retry_base_s * (2**attempt))
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def chat_completion(
@@ -38,27 +100,15 @@ def chat_completion(
     timeout_s: float = 180.0,
 ) -> tuple[str, float]:
     """Send one OpenAI-compatible /v1/chat/completions request and return (content, elapsed_ms)."""
-    payload = {
-        "model": model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        "seed": 42,
-    }
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
+    content, elapsed_ms, _ = _chat_completion_with_usage(
+        base_url=base_url,
+        model=model,
+        messages=messages,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        api_key=api_key,
+        timeout_s=timeout_s,
     )
-    t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    content = (body["choices"][0]["message"].get("content") or "").strip()
     return content, elapsed_ms
 
 
@@ -82,7 +132,12 @@ def run_oracle(
 
         if item["expect_action"] in ("optimize", "fix") and item.get("baseline_dax"):
             buggy_checked += 1
-            base_res = grade_item(item, item["expect_action"], item["baseline_dax"], external_syntax_fn=external_syntax_fn)
+            base_res = grade_item(
+                item,
+                item["expect_action"],
+                item["baseline_dax"],
+                external_syntax_fn=external_syntax_fn,
+            )
             if not base_res.passed:
                 buggy_rejected += 1
             else:
@@ -123,95 +178,103 @@ def _static_repair_issues(
     schema_ok, missing_refs = check_schema_refs(candidate, schema)
     if not schema_ok:
         issues.extend(f"missing schema ref: {r}" for r in missing_refs)
-    stripped = strip_dax_comments_and_strings(dax)
+    stripped = strip_dax_comments_and_strings(candidate)
     if IFERROR_RE.search(stripped):
         issues.append("IFERROR/ISERROR is forbidden; use DIVIDE or COALESCE")
     if TIME_INTEL_KEEPFILTERS_RE.search(stripped):
         issues.append("Never wrap time-intelligence functions inside KEEPFILTERS")
-    ap = count_antipatterns(dax)
+    ap = count_antipatterns(candidate)
     for k, v in ap.items():
         if k != "total" and v > 0 and k != "iferror":
             issues.append(f"anti-pattern: {k}")
     return issues
 
 
-def run_live(
-    items: list[dict[str, Any]],
+def _eval_one_live_item(
+    item: dict[str, Any],
+    *,
     base_url: str,
     model: str,
     max_tokens: int,
     temperature: float,
     api_key: str | None,
-    self_repair: int = 0,
-    external_syntax_fn: ExternalSyntaxFn | None = None,
-    syntax_checker_cmd: str | None = None,
+    self_repair: int,
+    retries: int,
+    external_syntax_fn: ExternalSyntaxFn | None,
 ) -> dict[str, Any]:
-    """Evaluate a live OpenAI-compatible model endpoint on the benchmark suite."""
-    records: list[dict[str, Any]] = []
-    latencies: list[float] = []
-    repaired_count = 0
+    messages = build_messages(item)
+    total_ms = 0.0
+    total_comp_tokens = 0
+    rounds = 0
+    action, dax, why = "parse_error", None, ""
 
-    for item in items:
-        messages = build_messages(item)
-        total_ms = 0.0
-        rounds = 0
-        action, dax, why = "parse_error", None, ""
-
-        for attempt in range(max(0, self_repair) + 1):
-            rounds = attempt + 1
-            raw, ms = chat_completion(
-                base_url=base_url,
-                model=model,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                api_key=api_key,
-            )
-            total_ms += ms
-            action, dax, why = extract_candidate(raw)
-
-            if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
-                break
-
-            if action == "parse_error" or not dax:
-                issues = ["Return one valid JSON object with action, dax, and why."]
-            else:
-                issues = _static_repair_issues(dax, item["schema"], external_syntax_fn=external_syntax_fn)
-
-            if not issues:
-                break
-
-            feedback = (
-                "Your previous DAX failed local verification. Fix every issue below and reply with ONE valid JSON object only:\n"
-                + "\n".join(f"- {msg}" for msg in issues)
-            )
-            messages = list(messages) + [
-                {"role": "assistant", "content": raw},
-                {"role": "user", "content": feedback},
-            ]
-
-        if rounds > 1:
-            repaired_count += 1
-        latencies.append(total_ms)
-        grade = grade_item(item, action, dax, external_syntax_fn=external_syntax_fn)
-        records.append(
-            {
-                "id": item["id"],
-                "category": item["category"],
-                "rounds": rounds,
-                "latency_ms": round(total_ms, 1),
-                "action": action,
-                "dax": dax,
-                "why": why,
-                "grade": grade.to_dict(),
-            }
+    for attempt in range(max(0, self_repair) + 1):
+        rounds = attempt + 1
+        raw, ms, comp_tokens = _chat_completion_with_usage(
+            base_url=base_url,
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            api_key=api_key,
+            retries=retries,
         )
+        total_ms += ms
+        total_comp_tokens += comp_tokens
+        action, dax, why = extract_candidate(raw)
 
+        if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
+            break
+
+        if action == "parse_error" or not dax:
+            issues = ["Return one valid JSON object with action, dax, and why."]
+        else:
+            issues = _static_repair_issues(dax, item["schema"], external_syntax_fn=external_syntax_fn)
+
+        if not issues:
+            break
+
+        feedback = (
+            "Your previous DAX failed local verification. Fix every issue below and reply with ONE valid JSON object only:\n"
+            + "\n".join(f"- {msg}" for msg in issues)
+        )
+        messages = list(messages) + [
+            {"role": "assistant", "content": raw},
+            {"role": "user", "content": feedback},
+        ]
+
+    grade = grade_item(item, action, dax, external_syntax_fn=external_syntax_fn)
+    return {
+        "id": item["id"],
+        "category": item["category"],
+        "rounds": rounds,
+        "latency_ms": round(total_ms, 1),
+        "completion_tokens": total_comp_tokens,
+        "action": action,
+        "dax": dax,
+        "why": why,
+        "grade": grade.to_dict(),
+    }
+
+
+def _summarize_live(
+    records: list[dict[str, Any]],
+    *,
+    base_url: str,
+    model: str,
+    self_repair: int,
+    syntax_checker_cmd: str | None,
+) -> dict[str, Any]:
     n = len(records)
     passed = sum(1 for r in records if r["grade"]["passed"])
     safe_ok = sum(1 for r in records if r["grade"]["safe_syntax"])
     schema_ok = sum(1 for r in records if r["grade"]["schema_ok"])
     zero_iferror = sum(1 for r in records if not r["grade"]["iferror_violation"])
+    repaired_count = sum(1 for r in records if int(r.get("rounds", 1)) > 1)
+    latencies = [float(r["latency_ms"]) for r in records]
+    total_tokens = sum(int(r.get("completion_tokens") or 0) for r in records)
+    total_s = sum(latencies) / 1000.0
+    tok_per_sec = round(total_tokens / total_s, 2) if (total_tokens > 0 and total_s > 0) else None
 
     by_cat: dict[str, dict[str, Any]] = {}
     for r in records:
@@ -235,9 +298,102 @@ def run_live(
         "live_schema_ok_rate": round(schema_ok / n, 4) if n else 0.0,
         "live_zero_iferror_rate": round(zero_iferror / n, 4) if n else 0.0,
         "live_median_latency_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
+        "live_tok_per_sec": tok_per_sec,
         "by_category": by_cat,
         "records": records,
     }
+
+
+def run_live(
+    items: list[dict[str, Any]],
+    base_url: str,
+    model: str,
+    max_tokens: int,
+    temperature: float,
+    api_key: str | None,
+    self_repair: int = 0,
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+    syntax_checker_cmd: str | None = None,
+    concurrency: int = 1,
+    retries: int = 2,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
+) -> dict[str, Any]:
+    """Evaluate a live OpenAI-compatible model endpoint with optional concurrency, retries, and resume."""
+    done_by_id: dict[str, dict[str, Any]] = {}
+    if resume and checkpoint_path and checkpoint_path.is_file():
+        try:
+            prior = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            for rec in prior.get("records", []):
+                if isinstance(rec, dict) and "id" in rec and "grade" in rec:
+                    done_by_id[rec["id"]] = rec
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    pending = [it for it in items if it["id"] not in done_by_id]
+    order = {it["id"]: idx for idx, it in enumerate(items)}
+
+    def _ordered_records() -> list[dict[str, Any]]:
+        return [done_by_id[it["id"]] for it in items if it["id"] in done_by_id]
+
+    def _save_checkpoint() -> None:
+        if checkpoint_path is None:
+            return
+        snap = _summarize_live(
+            _ordered_records(),
+            base_url=base_url,
+            model=model,
+            self_repair=self_repair,
+            syntax_checker_cmd=syntax_checker_cmd,
+        )
+        checkpoint_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+
+    workers = max(1, int(concurrency))
+    if workers == 1 or len(pending) <= 1:
+        for item in pending:
+            rec = _eval_one_live_item(
+                item,
+                base_url=base_url,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                api_key=api_key,
+                self_repair=self_repair,
+                retries=retries,
+                external_syntax_fn=external_syntax_fn,
+            )
+            done_by_id[item["id"]] = rec
+            _save_checkpoint()
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {
+                pool.submit(
+                    _eval_one_live_item,
+                    item,
+                    base_url=base_url,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    api_key=api_key,
+                    self_repair=self_repair,
+                    retries=retries,
+                    external_syntax_fn=external_syntax_fn,
+                ): item["id"]
+                for item in pending
+            }
+            for fut in as_completed(futs):
+                rec = fut.result()
+                done_by_id[rec["id"]] = rec
+                _save_checkpoint()
+
+    records = sorted(_ordered_records(), key=lambda r: order.get(r["id"], 999999))
+    return _summarize_live(
+        records,
+        base_url=base_url,
+        model=model,
+        self_repair=self_repair,
+        syntax_checker_cmd=syntax_checker_cmd,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -250,51 +406,74 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--self-repair", type=int, default=0, help="Max static-check repair turns (0 = strict Pass@1)")
+    ap.add_argument("--concurrency", type=int, default=1, help="Concurrent HTTP requests for --mode live")
+    ap.add_argument("--retries", type=int, default=2, help="Retries on transient HTTP 429/5xx or network errors")
+    ap.add_argument("--resume", action="store_true", help="Resume from an existing --out checkpoint file")
     ap.add_argument(
         "--syntax-checker-cmd",
         default=os.environ.get("DAX_PARSER_CMD") or None,
-        help="Optional external DAX syntax parser command (reads DAX on stdin, emits JSON {ok, diagnostics})",
+        help="Optional one-shot external DAX syntax parser command (reads DAX on stdin, emits JSON {ok, diagnostics})",
+    )
+    ap.add_argument(
+        "--syntax-checker-server",
+        default=os.environ.get("DAX_PARSER_SERVER") or None,
+        help="Optional persistent JSONL DAX syntax parser command (reads {expr} lines, emits {ok, diagnostics} lines)",
     )
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
-    external_syntax_fn = (
-        make_command_syntax_checker(args.syntax_checker_cmd) if args.syntax_checker_cmd else None
-    )
+    external_syntax_fn: ExternalSyntaxFn | None = None
+    syntax_label: str | None = None
+    closable = None
+    if args.syntax_checker_server:
+        closable = make_jsonl_syntax_checker(args.syntax_checker_server)
+        external_syntax_fn = closable
+        syntax_label = args.syntax_checker_server
+    elif args.syntax_checker_cmd:
+        external_syntax_fn = make_command_syntax_checker(args.syntax_checker_cmd)
+        syntax_label = args.syntax_checker_cmd
 
-    suite = json.loads(args.benchmark.read_text(encoding="utf-8"))
-    items = list(suite["items"])
-    if args.limit > 0:
-        items = items[: args.limit]
+    try:
+        suite = json.loads(args.benchmark.read_text(encoding="utf-8"))
+        items = list(suite["items"])
+        if args.limit > 0:
+            items = items[: args.limit]
 
-    if args.mode == "oracle":
-        summary = run_oracle(items, external_syntax_fn=external_syntax_fn)
+        if args.mode == "oracle":
+            summary = run_oracle(items, external_syntax_fn=external_syntax_fn)
+            if args.out:
+                args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(summary))
+            ok = (
+                summary["oracle_gold_pass_rate"] == 1.0
+                and summary["buggy_baseline_reject_rate"] == 1.0
+            )
+            return 0 if ok else 1
+
+        summary = run_live(
+            items=items,
+            base_url=args.base_url,
+            model=args.model,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            api_key=args.api_key,
+            self_repair=args.self_repair,
+            external_syntax_fn=external_syntax_fn,
+            syntax_checker_cmd=syntax_label,
+            concurrency=args.concurrency,
+            retries=args.retries,
+            checkpoint_path=args.out,
+            resume=args.resume,
+        )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(summary))
-        ok = (
-            summary["oracle_gold_pass_rate"] == 1.0
-            and summary["buggy_baseline_reject_rate"] == 1.0
-        )
-        return 0 if ok else 1
-
-    summary = run_live(
-        items=items,
-        base_url=args.base_url,
-        model=args.model,
-        max_tokens=args.max_tokens,
-        temperature=args.temperature,
-        api_key=args.api_key,
-        self_repair=args.self_repair,
-        external_syntax_fn=external_syntax_fn,
-        syntax_checker_cmd=args.syntax_checker_cmd,
-    )
-    if args.out:
-        args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    compact = {k: v for k, v in summary.items() if k != "records"}
-    print(json.dumps(compact))
-    return 0
+        compact = {k: v for k, v in summary.items() if k != "records"}
+        print(json.dumps(compact))
+        return 0
+    finally:
+        if closable is not None:
+            closable.close()
 
 
 if __name__ == "__main__":

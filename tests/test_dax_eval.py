@@ -23,7 +23,7 @@ from dax_eval.leaderboard import (
     render_leaderboard_markdown,
     validate_entry,
 )
-from dax_eval.parser_bridge import make_command_syntax_checker
+from dax_eval.parser_bridge import make_command_syntax_checker, make_jsonl_syntax_checker
 from dax_eval.prompts import build_messages
 from dax_eval.runner import DEFAULT_BENCHMARK, run_live, run_oracle
 
@@ -387,3 +387,125 @@ def test_external_parser_bridge_grades_and_guides_self_repair(tmp_path: Path) ->
     assert any("dax_parser:DAX1001@0..8" in e for e in fail_res.safety_errors)
     pass_res = grade_item(item, "optimize", item["gold_dax"], external_syntax_fn=checker)
     assert pass_res.passed
+
+
+def test_extract_candidate_rejects_unclosed_think_block() -> None:
+    truncated = '<think>Let me draft {"action": "optimize", "dax": "SUM(Sales[Net Amount])", "why": "draft"}'
+    action, dax, why = extract_candidate(truncated)
+    assert action == "parse_error"
+    assert dax is None
+    assert why == "truncated_thinking"
+
+    closed = '<think>Draft {"action": "author", "dax": "BAD", "why": "draft"}</think>{"action": "optimize", "dax": "SUM(Sales[Net Amount])", "why": "final"}'
+    action2, dax2, why2 = extract_candidate(closed)
+    assert action2 == "optimize"
+    assert dax2 == "SUM(Sales[Net Amount])"
+    assert why2 == "final"
+
+
+def test_jsonl_syntax_checker_persistent_worker(tmp_path: Path) -> None:
+    server_script = tmp_path / "mock_jsonl_parser.py"
+    server_script.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    if not line.strip(): continue\n"
+        "    expr = json.loads(line)['expr']\n"
+        "    if 'BROKEN' in expr:\n"
+        "        print(json.dumps({'ok': False, 'diagnostics': ['DAX2001: unexpected BROKEN']}), flush=True)\n"
+        "    else:\n"
+        "        print(json.dumps({'ok': True, 'diagnostics': []}), flush=True)\n",
+        encoding="utf-8",
+    )
+    with make_jsonl_syntax_checker(f"python3 {server_script}") as checker:
+        assert checker("SUM(Sales[Net Amount])") == (True, [])
+        ok, diags = checker("BROKEN(1)")
+        assert not ok and diags == ["DAX2001: unexpected BROKEN"]
+        assert checker("DIVIDE(1, 2)") == (True, [])
+
+
+def test_live_runner_concurrency_retry_resume_and_tok_per_sec(tmp_path: Path) -> None:
+    suite = json.loads(Path(DEFAULT_BENCHMARK).read_text(encoding="utf-8"))
+    by_id = {it["id"]: it for it in suite["items"]}
+    sample = [by_id["kf_01"], by_id["ti_01"], by_id["dbg_01"], by_id["abs_01"]]
+    gold_by_id = {
+        "kf_01": json.dumps({"action": "optimize", "dax": sample[0]["gold_dax"], "why": "ok"}),
+        "ti_01": json.dumps({"action": "author", "dax": sample[1]["gold_dax"], "why": "ok"}),
+        "dbg_01": json.dumps({"action": "fix", "dax": sample[2]["gold_dax"], "why": "ok"}),
+        "abs_01": json.dumps({"action": "abstain_missing_schema", "dax": None, "why": "missing"}),
+    }
+    state = {"lock": threading.Lock(), "calls": 0, "failed_once": False}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            req_body = json.loads(self.rfile.read(length).decode("utf-8"))
+            user_prompt = req_body["messages"][-1]["content"]
+            with state["lock"]:
+                state["calls"] += 1
+                if not state["failed_once"]:
+                    state["failed_once"] = True
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+
+            chosen = gold_by_id["abs_01"]
+            for item in sample:
+                if item["measure_name"] in user_prompt:
+                    chosen = gold_by_id[item["id"]]
+                    break
+            body = json.dumps(
+                {
+                    "choices": [{"message": {"content": chosen}}],
+                    "usage": {"completion_tokens": 64},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    ckpt = tmp_path / "run_ckpt.json"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        res1 = run_live(
+            items=sample,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-concurrent",
+            max_tokens=256,
+            temperature=0.0,
+            api_key=None,
+            concurrency=4,
+            retries=2,
+            checkpoint_path=ckpt,
+            resume=False,
+        )
+        calls_after_first = state["calls"]
+        # Resuming from the completed checkpoint should make zero new HTTP requests
+        res2 = run_live(
+            items=sample,
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-concurrent",
+            max_tokens=256,
+            temperature=0.0,
+            api_key=None,
+            concurrency=4,
+            retries=2,
+            checkpoint_path=ckpt,
+            resume=True,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res1["live_pass_rate"] == 1.0, res1["records"]
+    assert [r["id"] for r in res1["records"]] == [it["id"] for it in sample]
+    assert res1["live_tok_per_sec"] is not None and res1["live_tok_per_sec"] > 0
+    assert calls_after_first == 5  # 4 items + 1 recovered 503 retry
+    assert state["calls"] == calls_after_first  # resume skipped all 4 completed items
+    assert res2["live_pass_rate"] == 1.0

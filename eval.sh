@@ -108,6 +108,8 @@ if [ -n "${DAX_EVAL_BASE_URL:-}" ]; then
     --base-url "$DAX_EVAL_BASE_URL" \
     --model "${DAX_EVAL_MODEL:-dax-model}" \
     --self-repair "${DAX_EVAL_SELF_REPAIR:-0}" \
+    --concurrency "${DAX_EVAL_CONCURRENCY:-1}" \
+    ${DAX_PARSER_SERVER:+--syntax-checker-server "$DAX_PARSER_SERVER"} \
     ${DAX_PARSER_CMD:+--syntax-checker-cmd "$DAX_PARSER_CMD"} \
     ${DAX_EVAL_API_KEY:+--api-key "$DAX_EVAL_API_KEY"} \
     ${DAX_EVAL_LIMIT:+--limit "$DAX_EVAL_LIMIT"})"

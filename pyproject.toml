@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dax-model-eval"
-version = "1.1.0"
+version = "1.2.0"
 description = "Community open DAX model leaderboard, 100-item benchmark runner, and scoreboard comparator for Power BI and Microsoft Fabric."
 readme = "README.md"
 license = {text = "Apache-2.0"}

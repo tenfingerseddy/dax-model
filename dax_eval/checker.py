@@ -466,6 +466,8 @@ def extract_candidate(raw_text: str) -> tuple[str, str | None, str]:
     """Parse model output into (action, dax_or_none, why) using balanced JSON decoding."""
     text = (raw_text or "").strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    if re.search(r"<think\b", text, flags=re.IGNORECASE):
+        return "parse_error", None, "truncated_thinking"
 
     decoder = json.JSONDecoder()
     objs: list[dict[str, Any]] = []

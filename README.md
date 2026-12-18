@@ -74,9 +74,10 @@ python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model 
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
 python3 -m dax_eval.compare base.json lora.json
 
-# 4. Optional: enforce full compiler grammar checks using an external dax-parser command
+# 4. Optional: run faster with concurrency, retries, resume, and persistent dax-parser checking
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora \
-  --self-repair 1 --syntax-checker-cmd "dax-parse-json" --out lora-verified.json
+  --concurrency 4 --retries 2 --resume --self-repair 1 \
+  --syntax-checker-server "dax-parse-jsonl" --out lora-verified.json
 
 # 5. Submit your benchmarked model to the community leaderboard (see CONTRIBUTING.md)
 python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name "My DAX Model" ... --write-leaderboard
