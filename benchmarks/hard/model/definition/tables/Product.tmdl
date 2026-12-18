@@ -1,0 +1,47 @@
+table 'Product'
+
+	column 'ProductKey'
+		dataType: int64
+		isKey
+		sourceColumn: [ProductKey]
+
+	column 'SKU'
+		dataType: string
+		sourceColumn: [SKU]
+
+	column 'ProductName'
+		dataType: string
+		sourceColumn: [ProductName]
+
+	column 'SubcategoryKey'
+		dataType: int64
+		sourceColumn: [SubcategoryKey]
+
+	column 'Color'
+		dataType: string
+		sourceColumn: [Color]
+
+	column 'UnitCost'
+		dataType: double
+		sourceColumn: [UnitCost]
+
+	column 'ListPrice'
+		dataType: double
+		sourceColumn: [ListPrice]
+
+	partition 'Product' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "ProductKey", INTEGER, "SKU", STRING, "ProductName", STRING, "SubcategoryKey", INTEGER, "Color", STRING, "UnitCost", DOUBLE, "ListPrice", DOUBLE,
+			    {
+			        { 1, "HW-LAP-01", "ProBook 14", 10, "Black", 900.0, 1400.0 },
+			        { 2, "HW-LAP-02", "UltraSlim 13", 10, "Silver", 1050.0, 1600.0 },
+			        { 3, "HW-MON-01", "ViewMax 27", 20, "Black", 280.0, 450.0 },
+			        { 4, "HW-MON-02", "CurvePro 34", 20, "Silver", 520.0, 850.0 },
+			        { 5, "AC-DOC-01", "ThunderDock", 30, "Black", 110.0, 220.0 },
+			        { 6, "AC-CAB-01", "FiberLink 2m", 30, "Blue", 18.0, 45.0 },
+			        { 7, "SV-SUP-01", "Gold SLA", 40, "Blue", 300.0, 750.0 },
+			        { 8, "SV-SUP-02", "Silver SLA", 40, "Silver", 180.0, 450.0 }
+			    }
+			)

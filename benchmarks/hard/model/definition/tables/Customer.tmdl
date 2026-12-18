@@ -1,0 +1,33 @@
+table 'Customer'
+
+	column 'CustomerKey'
+		dataType: int64
+		isKey
+		sourceColumn: [CustomerKey]
+
+	column 'CustomerName'
+		dataType: string
+		sourceColumn: [CustomerName]
+
+	column 'Tier'
+		dataType: string
+		sourceColumn: [Tier]
+
+	column 'HomeRegion'
+		dataType: string
+		sourceColumn: [HomeRegion]
+
+	partition 'Customer' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "CustomerKey", INTEGER, "CustomerName", STRING, "Tier", STRING, "HomeRegion", STRING,
+			    {
+			        { 1, "Southern Cross Mining", "Enterprise", "NSW" },
+			        { 2, "Tasman Logistics", "Enterprise", "VIC" },
+			        { 3, "Pacific Health Group", "Enterprise", "QLD" },
+			        { 4, "Kauri Retail NZ", "SMB", "NZ" },
+			        { 5, "Harbour Digital", "SMB", "NSW" },
+			        { 6, "Outback Solar", "Retail", "QLD" }
+			    }
+			)

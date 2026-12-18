@@ -1,0 +1,41 @@
+table 'Budget'
+
+	column 'YearMonth'
+		dataType: string
+		sourceColumn: [YearMonth]
+
+	column 'Category'
+		dataType: string
+		sourceColumn: [Category]
+
+	column 'Region'
+		dataType: string
+		sourceColumn: [Region]
+
+	column 'BudgetAmount'
+		dataType: double
+		sourceColumn: [BudgetAmount]
+
+	partition 'Budget' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "YearMonth", STRING, "Category", STRING, "Region", STRING, "BudgetAmount", DOUBLE,
+			    {
+			        { "2025-07", "Hardware", "NSW", 8000.0 },
+			        { "2025-07", "Hardware", "VIC", 5000.0 },
+			        { "2025-08", "Accessories", "NZ", 3500.0 },
+			        { "2025-08", "Services", "QLD", 4000.0 },
+			        { "2025-09", "Hardware", "NSW", 6500.0 },
+			        { "2025-09", "Hardware", "VIC", 4500.0 },
+			        { "2025-10", "Accessories", "NZ", 1500.0 },
+			        { "2025-11", "Services", "QLD", 3800.0 },
+			        { "2025-12", "Hardware", "NSW", 7200.0 },
+			        { "2026-01", "Hardware", "NZ", 3800.0 },
+			        { "2026-02", "Accessories", "VIC", 3000.0 },
+			        { "2026-03", "Services", "NSW", 4800.0 },
+			        { "2026-04", "Hardware", "QLD", 6200.0 },
+			        { "2026-05", "Hardware", "NZ", 5200.0 },
+			        { "2026-06", "Services", "VIC", 2000.0 }
+			    }
+			)

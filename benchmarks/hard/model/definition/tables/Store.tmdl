@@ -1,0 +1,35 @@
+table 'Store'
+
+	column 'StoreKey'
+		dataType: int64
+		isKey
+		sourceColumn: [StoreKey]
+
+	column 'StoreName'
+		dataType: string
+		sourceColumn: [StoreName]
+
+	column 'Region'
+		dataType: string
+		sourceColumn: [Region]
+
+	column 'CurrencyCode'
+		dataType: string
+		sourceColumn: [CurrencyCode]
+
+	column 'StoreType'
+		dataType: string
+		sourceColumn: [StoreType]
+
+	partition 'Store' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "StoreKey", INTEGER, "StoreName", STRING, "Region", STRING, "CurrencyCode", STRING, "StoreType", STRING,
+			    {
+			        { 1, "Sydney Flagship", "NSW", "AUD", "Flagship" },
+			        { 2, "Melbourne Central", "VIC", "AUD", "Flagship" },
+			        { 3, "Brisbane Online", "QLD", "AUD", "Online" },
+			        { 4, "Auckland Harbour", "NZ", "NZD", "Outlet" }
+			    }
+			)

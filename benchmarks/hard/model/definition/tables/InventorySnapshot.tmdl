@@ -1,0 +1,52 @@
+table 'InventorySnapshot'
+
+	column 'SnapshotDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [SnapshotDate]
+
+	column 'ProductKey'
+		dataType: int64
+		sourceColumn: [ProductKey]
+
+	column 'StoreKey'
+		dataType: int64
+		sourceColumn: [StoreKey]
+
+	column 'OnHandQty'
+		dataType: int64
+		sourceColumn: [OnHandQty]
+
+	column 'UnitSnapshotCost'
+		dataType: double
+		sourceColumn: [UnitSnapshotCost]
+
+	partition 'InventorySnapshot' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "SnapshotDate", DATETIME, "ProductKey", INTEGER, "StoreKey", INTEGER, "OnHandQty", INTEGER, "UnitSnapshotCost", DOUBLE,
+			    {
+			        { "2025-07-15", 1, 1, 25, 900.0 },
+			        { "2025-07-15", 1, 2, 18, 900.0 },
+			        { "2025-07-15", 3, 1, 40, 280.0 },
+			        { "2025-07-15", 5, 4, 60, 110.0 },
+			        { "2025-08-01", 1, 1, 20, 900.0 },
+			        { "2025-08-01", 1, 2, 14, 900.0 },
+			        { "2025-08-01", 3, 1, 35, 280.0 },
+			        { "2025-08-01", 5, 4, 52, 110.0 },
+			        { "2025-08-20", 1, 1, 0, 900.0 },
+			        { "2025-08-20", 3, 1, 30, 280.0 },
+			        { "2025-09-15", 1, 1, 15, 900.0 },
+			        { "2025-09-15", 1, 2, 12, 900.0 },
+			        { "2025-09-15", 5, 4, 45, 110.0 },
+			        { "2025-12-15", 1, 1, 10, 900.0 },
+			        { "2025-12-15", 3, 1, 22, 280.0 },
+			        { "2025-12-15", 5, 4, 0, 110.0 },
+			        { "2026-03-15", 1, 1, 28, 900.0 },
+			        { "2026-03-15", 1, 2, 19, 900.0 },
+			        { "2026-06-15", 1, 1, 16, 900.0 },
+			        { "2026-06-15", 3, 1, 24, 280.0 },
+			        { "2026-06-15", 5, 4, 38, 110.0 }
+			    }
+			)

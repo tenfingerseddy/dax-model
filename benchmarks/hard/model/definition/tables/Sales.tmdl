@@ -1,0 +1,117 @@
+table 'Sales'
+
+	column 'SalesOrderKey'
+		dataType: int64
+		sourceColumn: [SalesOrderKey]
+
+	column 'OrderDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [OrderDate]
+
+	column 'ShipDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [ShipDate]
+
+	column 'ProductKey'
+		dataType: int64
+		sourceColumn: [ProductKey]
+
+	column 'StoreKey'
+		dataType: int64
+		sourceColumn: [StoreKey]
+
+	column 'CustomerKey'
+		dataType: int64
+		sourceColumn: [CustomerKey]
+
+	column 'Quantity'
+		dataType: int64
+		sourceColumn: [Quantity]
+
+	column 'UnitPrice'
+		dataType: double
+		sourceColumn: [UnitPrice]
+
+	column 'DiscountAmount'
+		dataType: double
+		sourceColumn: [DiscountAmount]
+
+	column 'Channel'
+		dataType: string
+		sourceColumn: [Channel]
+
+	measure 'Net Sales' =
+			SUMX('Sales', 'Sales'[Quantity] * 'Sales'[UnitPrice] - COALESCE('Sales'[DiscountAmount], 0))
+		formatString: #,0.00
+
+	measure 'Total Units' =
+			SUM('Sales'[Quantity])
+		formatString: #,0
+
+	measure 'Gross Margin' =
+			SUMX('Sales', 'Sales'[Quantity] * ('Sales'[UnitPrice] - RELATED('Product'[UnitCost])) - COALESCE('Sales'[DiscountAmount], 0))
+		formatString: #,0.00
+
+	measure 'Gross Margin %' =
+			DIVIDE([Gross Margin], [Net Sales])
+		formatString: 0.0%
+
+	measure 'Order Count' =
+			DISTINCTCOUNT('Sales'[SalesOrderKey])
+		formatString: #,0
+
+	partition 'Sales' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			DATATABLE(
+			    "SalesOrderKey", INTEGER, "OrderDate", DATETIME, "ShipDate", DATETIME, "ProductKey", INTEGER, "StoreKey", INTEGER, "CustomerKey", INTEGER, "Quantity", INTEGER, "UnitPrice", DOUBLE, "DiscountAmount", DOUBLE, "Channel", STRING,
+			    {
+			        { 1001, "2024-07-10", "2024-07-14", 1, 1, 1, 5, 1400.0, 200.0, "Direct" },
+			        { 1002, "2024-07-22", "2024-07-25", 3, 2, 2, 8, 450.0, -999999, "Partner" },
+			        { 1003, "2024-08-05", "2024-08-09", 5, 4, 4, 10, 220.0, 100.0, "Direct" },
+			        { 1004, "2024-08-18", "2024-08-22", 7, 3, 3, 4, 750.0, -999999, "Direct" },
+			        { 1005, "2024-09-12", "2024-09-15", 2, 1, 5, 3, 1600.0, 150.0, "Partner" },
+			        { 1006, "2024-10-04", "2024-10-08", 4, 2, 1, 4, 850.0, -999999, "Direct" },
+			        { 1007, "2024-10-28", "2024-11-03", 6, 4, 4, 20, 45.0, 50.0, "Direct" },
+			        { 1008, "2024-11-15", "2024-11-19", 8, 3, 6, 6, 450.0, -999999, "Partner" },
+			        { 1009, "2024-12-10", "2024-12-14", 1, 1, 2, 4, 1400.0, 100.0, "Direct" },
+			        { 1010, "2025-01-14", "2025-01-18", 3, 4, 4, 6, 450.0, -999999, "Direct" },
+			        { 1011, "2025-02-08", "2025-02-12", 5, 2, 5, 12, 220.0, 140.0, "Partner" },
+			        { 1012, "2025-03-19", "2025-03-23", 7, 1, 1, 5, 750.0, -999999, "Direct" },
+			        { 1013, "2025-04-07", "2025-04-11", 2, 3, 3, 3, 1600.0, 200.0, "Direct" },
+			        { 1014, "2025-05-20", "2025-05-25", 4, 4, 4, 5, 850.0, -999999, "Direct" },
+			        { 1015, "2025-06-27", "2025-07-04", 1, 1, 1, 3, 1400.0, 0.0, "Direct" },
+			        { 1016, "2025-06-15", "2025-06-18", 999, 2, 2, 2, 500.0, -999999, "Direct" },
+			        { 2001, "2025-07-09", "2025-07-12", 1, 1, 1, 6, 1400.0, 250.0, "Direct" },
+			        { 2002, "2025-07-18", "2025-07-22", 3, 2, 2, 10, 450.0, -999999, "Partner" },
+			        { 2003, "2025-08-03", "2025-08-06", 5, 4, 4, 15, 220.0, 150.0, "Direct" },
+			        { 2004, "2025-08-19", "2025-08-24", 7, 3, 3, 5, 750.0, -999999, "Direct" },
+			        { 2005, "2025-09-10", "2025-09-14", 2, 1, 5, 4, 1600.0, 200.0, "Partner" },
+			        { 2006, "2025-09-28", "2025-10-03", 4, 2, 1, 5, 850.0, -999999, "Direct" },
+			        { 2007, "2025-10-12", "2025-10-16", 6, 4, 4, 30, 45.0, 50.0, "Direct" },
+			        { 2008, "2025-11-06", "2025-11-11", 8, 3, 6, 8, 450.0, -999999, "Partner" },
+			        { 2009, "2025-11-20", "2025-11-22", 6, 3, 6, 0, 45.0, 0.0, "Direct" },
+			        { 2010, "2025-12-08", "2025-12-13", 1, 1, 2, 5, 1400.0, 100.0, "Direct" },
+			        { 2011, "2026-01-15", "2026-01-20", 3, 4, 4, 8, 450.0, -999999, "Direct" },
+			        { 2012, "2026-02-11", "2026-02-16", 5, 2, 5, 14, 220.0, 180.0, "Partner" },
+			        { 2013, "2026-03-09", "2026-03-14", 7, 1, 1, 6, 750.0, -999999, "Direct" },
+			        { 2014, "2026-04-14", "2026-04-18", 2, 3, 3, 4, 1600.0, 250.0, "Direct" },
+			        { 2015, "2026-05-19", "2026-05-24", 4, 4, 4, 6, 850.0, -999999, "Direct" },
+			        { 2016, "2026-06-05", "2026-06-09", 999, 1, 1, 3, 600.0, 50.0, "Direct" },
+			        { 2017, "2026-06-25", "2026-06-30", 8, 2, 2, 4, 450.0, -999999, "Partner" }
+			    }
+			),
+			    "SalesOrderKey", [SalesOrderKey],
+			    "OrderDate", [OrderDate],
+			    "ShipDate", [ShipDate],
+			    "ProductKey", [ProductKey],
+			    "StoreKey", [StoreKey],
+			    "CustomerKey", [CustomerKey],
+			    "Quantity", [Quantity],
+			    "UnitPrice", [UnitPrice],
+			    "DiscountAmount", IF([DiscountAmount] = -999999, BLANK(), [DiscountAmount]),
+			    "Channel", [Channel]
+			)

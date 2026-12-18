@@ -5,8 +5,9 @@ A community-driven open DAX model resource: Apache-2.0 local models, a reproduci
 Reference model weights are clean-room Apache-2.0 artifacts built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
 
 - **[LEADERBOARD.md](LEADERBOARD.md):** Open DAX model directory and scores grouped by size class (`<= 4B`, `4B-16B`, `16B+`, and API baselines).
+- **[DAX-Bench Hard (v1.0)](benchmarks/hard/SPEC.md):** Live Tabular / Microsoft Fabric engine-executed 24-task adversarial suite (`80` query slices, self-contained open TMDL model, 3-gate `dax-parser` + VertiPaq grading, calibrated across Astra 6.3, Fable 5.2, and Neon 4).
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** Benchmark any local or fine-tuned DAX model and submit it to the leaderboard in 3 steps.
-- **[tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser):** Sibling MIT .NET DAX parser used to verify all 120 gold and baseline formulas in this benchmark with zero syntax diagnostics.
+- **[tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser):** Sibling MIT .NET DAX parser used to verify all 120 gold and baseline formulas in `dax_bench_100` plus all 24 `DAX-Bench Hard` tasks with zero syntax diagnostics.
 
 ## Reference models
 
@@ -84,6 +85,29 @@ python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name 
 ```
 
 Every gold and baseline expression in `benchmarks/dax_bench_100.json` (120/120 formulas) parses with zero diagnostics in sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
+
+## Run DAX-Bench Hard (Live Tabular / Fabric Engine Suite)
+
+`benchmarks/hard/` contains a self-contained open synthetic TMDL semantic model (`build_model.py`, pure inline DAX `DATATABLE` partitions with zero external data sources) and 24 engine-executed adversarial tasks (`80` query slices across expanded tables, `ALLSELECTED` shadow contexts, Auto-Exist, Calculation Group precedence/bypass, VertiPaq Unknown/Blank rows, M2M weighted allocation, SCD Type 2 multi-currency, semi-additive stockouts, trailing order windows, restraint, and abstention).
+
+```bash
+# 1. Build (or mutate with --seed N) the self-contained TMDL model
+python3 benchmarks/hard/build_model.py --out benchmarks/hard/model --seed 0
+
+# 2. Import and refresh in your Microsoft Fabric workspace (or open in Power BI Desktop)
+fab import "<YourWorkspace>.Workspace/dax-bench-hard.SemanticModel" -i benchmarks/hard/model -f
+
+# 3. Grade any model's predictions through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3 (anti-patterns)
+python3 -m dax_eval.hard_runner \
+  --mode grade \
+  --suite benchmarks/hard/dax_bench_hard_v1.json \
+  --predictions my_preds.json \
+  --workspace-id <WORKSPACE_ID> \
+  --dataset-id <DATASET_ID> \
+  --syntax-checker-server "dax-parse-jsonl"
+```
+
+Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and the December 2026 3-model blind calibration findings (`Astra 6.3`, `Fable 5.2`, `Neon 4`).
 
 ## What the benchmark checks
 

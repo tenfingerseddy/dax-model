@@ -1,0 +1,30 @@
+table 'BridgeCustomerSegment'
+
+	column 'CustomerKey'
+		dataType: int64
+		sourceColumn: [CustomerKey]
+
+	column 'SegmentKey'
+		dataType: int64
+		sourceColumn: [SegmentKey]
+
+	column 'AllocationPct'
+		dataType: double
+		sourceColumn: [AllocationPct]
+
+	partition 'BridgeCustomerSegment' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "CustomerKey", INTEGER, "SegmentKey", INTEGER, "AllocationPct", DOUBLE,
+			    {
+			        { 1, 1, 0.6 },
+			        { 1, 2, 0.4 },
+			        { 2, 2, 0.5 },
+			        { 2, 4, 0.5 },
+			        { 3, 3, 1.0 },
+			        { 4, 1, 1.0 },
+			        { 5, 4, 1.0 },
+			        { 6, 2, 1.0 }
+			    }
+			)

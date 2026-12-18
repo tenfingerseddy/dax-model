@@ -1,0 +1,35 @@
+table 'Time Calc'
+
+	calculationGroup
+		precedence: 20
+
+		calculationItem 'Current' = SELECTEDMEASURE()
+
+		calculationItem 'FYTD' =
+				CALCULATE(
+				    SELECTEDMEASURE(),
+				    DATESYTD('Date'[Date], "6/30")
+				)
+
+		calculationItem 'PY' =
+				CALCULATE(
+				    SELECTEDMEASURE(),
+				    SAMEPERIODLASTYEAR('Date'[Date])
+				)
+
+		calculationItem 'YoY %' =
+				VAR Cur = SELECTEDMEASURE()
+				VAR Prev = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Date'[Date]))
+				RETURN DIVIDE(Cur - Prev, Prev)
+
+			formatStringDefinition = "0.0%"
+
+	column 'Time Calculation'
+		dataType: string
+		sourceColumn: Name
+		sortByColumn: Ordinal
+
+	column 'Ordinal'
+		dataType: int64
+		isHidden
+		sourceColumn: Ordinal

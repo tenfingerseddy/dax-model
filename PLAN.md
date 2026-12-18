@@ -28,4 +28,6 @@ Power BI developers, Microsoft Fabric engineers, model trainers, and open-source
 
 - **v1.0 (Models + Benchmarks focus):** Lean Apache-2.0 repo focused strictly on the two Hugging Face GGUFs, Ollama/llama.cpp runbooks, 100-item benchmark, and `dax-compare`.
 - **v1.1 (Community Open DAX Model Resource):** Machine-validated community model registry (`leaderboard/entries/` + `LEADERBOARD.md`), `dax-leaderboard` CLI, `CONTRIBUTING.md` + PR template, and optional `--syntax-checker-cmd` bridge for `dax-parser`.
-- **v1.2+ (Community submissions + v2 training):** Accept community model benchmarks across 1B to 70B+ sizes, expand clean-room benchmark suites, and ship next-generation open DAX weights.
+- **v1.2 (Production runner and fast parser):** Concurrent/resumable runner (`--concurrency`, `--retries`, `--resume`), automatic `tok/s` capture, 77x faster persistent JSONL `dax-parser` mode, and unclosed `<think>` truncation guard.
+- **v1.3 (DAX-Bench Hard v1.0):** Live Tabular / Microsoft Fabric engine-executed 24-task adversarial suite (`80` query slices, self-contained open synthetic TMDL model, 3-gate `dax-parser` + VertiPaq + anti-pattern runner `dax-hard-eval`), designed and blind-calibrated by Codex Astra 6.3, Claude Fable 5.2, and Gemini 4 Neon.
+- **v1.4+ (Frontier v2 and community weights):** Multi-measure TMDL repo debugging, live SE/FE trace budgets, sealed parametric rounds, community model submissions, and v2 open DAX weights.

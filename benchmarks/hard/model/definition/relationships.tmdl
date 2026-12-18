@@ -1,0 +1,44 @@
+relationship Sales_OrderDate_Date
+	fromColumn: 'Sales'.'OrderDate'
+	toColumn: 'Date'.'Date'
+
+relationship Sales_ShipDate_Date
+	isActive: false
+	fromColumn: 'Sales'.'ShipDate'
+	toColumn: 'Date'.'Date'
+
+relationship Sales_ProductKey_Product
+	fromColumn: 'Sales'.'ProductKey'
+	toColumn: 'Product'.'ProductKey'
+
+relationship Product_SubcategoryKey_Subcategory
+	fromColumn: 'Product'.'SubcategoryKey'
+	toColumn: 'Subcategory'.'SubcategoryKey'
+
+relationship Sales_StoreKey_Store
+	fromColumn: 'Sales'.'StoreKey'
+	toColumn: 'Store'.'StoreKey'
+
+relationship Sales_CustomerKey_Customer
+	fromColumn: 'Sales'.'CustomerKey'
+	toColumn: 'Customer'.'CustomerKey'
+
+relationship Inv_SnapshotDate_Date
+	fromColumn: 'InventorySnapshot'.'SnapshotDate'
+	toColumn: 'Date'.'Date'
+
+relationship Inv_ProductKey_Product
+	fromColumn: 'InventorySnapshot'.'ProductKey'
+	toColumn: 'Product'.'ProductKey'
+
+relationship Inv_StoreKey_Store
+	fromColumn: 'InventorySnapshot'.'StoreKey'
+	toColumn: 'Store'.'StoreKey'
+
+relationship Bridge_CustomerKey_Customer
+	fromColumn: 'BridgeCustomerSegment'.'CustomerKey'
+	toColumn: 'Customer'.'CustomerKey'
+
+relationship Bridge_SegmentKey_Segment
+	fromColumn: 'BridgeCustomerSegment'.'SegmentKey'
+	toColumn: 'Segment'.'SegmentKey'

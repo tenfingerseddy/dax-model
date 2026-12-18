@@ -36,7 +36,7 @@ for rel in tracked:
         errors.append(f"file_over_1mib:{rel}:{sz}")
 
 # Check required docs and zero em/en dashes
-required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md", "LEADERBOARD.md", "CONTRIBUTING.md"]
+required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md", "LEADERBOARD.md", "CONTRIBUTING.md", "benchmarks/hard/SPEC.md", "benchmarks/hard/CALIBRATION_2026-12-18.md"]
 for name in required_docs:
     p = root / name
     if not p.is_file():
@@ -100,7 +100,10 @@ ORACLE_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.runner --mode oracle)
 # 4. Community leaderboard JSON + LEADERBOARD.md sync validation
 LEADERBOARD_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.leaderboard validate)"
 
-# 5. Optional live endpoint check when DAX_EVAL_BASE_URL is provided
+# 5. DAX-Bench Hard offline Gate 1 + Gate 3 oracle validation
+HARD_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.hard_runner --mode oracle --no-engine)"
+
+# 6. Optional live endpoint check when DAX_EVAL_BASE_URL is provided
 LIVE_JSON="null"
 if [ -n "${DAX_EVAL_BASE_URL:-}" ]; then
   LIVE_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.runner \
@@ -118,25 +121,29 @@ fi
 T1_MS="$(python3 -c 'import time; print(int(time.time()*1000))')"
 ELAPSED_MS="$((T1_MS - T0_MS))"
 
-python3 - "$HYGIENE_JSON" "$TESTS_PASSED" "$ORACLE_JSON" "$LEADERBOARD_JSON" "$LIVE_JSON" "$ELAPSED_MS" <<'PY'
+python3 - "$HYGIENE_JSON" "$TESTS_PASSED" "$ORACLE_JSON" "$LEADERBOARD_JSON" "$HARD_JSON" "$LIVE_JSON" "$ELAPSED_MS" <<'PY'
 import json, sys
 
 hygiene = json.loads(sys.argv[1])
 tests_passed = int(sys.argv[2])
 oracle = json.loads(sys.argv[3])
 leaderboard = json.loads(sys.argv[4])
-live = json.loads(sys.argv[5]) if sys.argv[5] != "null" else None
-elapsed_ms = int(sys.argv[6])
+hard = json.loads(sys.argv[5])
+live = json.loads(sys.argv[6]) if sys.argv[6] != "null" else None
+elapsed_ms = int(sys.argv[7])
 
 summary = {
     "ok": hygiene["hygiene_ok"]
     and oracle["oracle_gold_pass_rate"] == 1.0
     and oracle["buggy_baseline_reject_rate"] == 1.0
     and leaderboard["ok"]
+    and hard["gold_pass_rate"] == 1.0
     and tests_passed > 0,
     "oracle_gold_pass_rate": oracle["oracle_gold_pass_rate"],
     "buggy_baseline_reject_rate": oracle["buggy_baseline_reject_rate"],
     "items_total": oracle["items_total"],
+    "hard_items_total": hard["items_total"],
+    "hard_offline_pass_rate": hard["gold_pass_rate"],
     "leaderboard_entries": leaderboard["entries"],
     "tests_passed": tests_passed,
     "max_tracked_kb": hygiene["max_tracked_kb"],
