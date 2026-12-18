@@ -334,11 +334,14 @@ def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str
     cleaned = strip_dax_comments_and_strings(expr)
     tables = schema.get("tables", {})
     valid_tables: dict[str, set[str]] = {}
+    valid_table_measures: dict[str, set[str]] = {}
     all_known_members: set[str] = set()
     for tname, spec in tables.items():
         cols = {c.lower() for c in spec.get("columns", [])}
         measures = {ms.lower() for ms in spec.get("measures", [])}
-        valid_tables[tname.lower()] = cols
+        tkey = tname.lower()
+        valid_tables[tkey] = cols
+        valid_table_measures[tkey] = measures
         all_known_members.update(cols)
         all_known_members.update(measures)
 
@@ -356,9 +359,10 @@ def check_schema_refs(expr: str, schema: dict[str, Any]) -> tuple[bool, list[str
         if cname.startswith("@"):
             continue
         tkey = tname.lower()
+        ckey = cname.lower()
         if tkey not in valid_tables:
             missing.append(f"{tname}[{cname}] (unknown table)")
-        elif cname.lower() not in valid_tables[tkey]:
+        elif ckey not in valid_tables[tkey] and ckey not in valid_table_measures[tkey]:
             missing.append(f"{tname}[{cname}] (unknown column)")
 
     if valid_tables:
@@ -424,9 +428,16 @@ def count_antipatterns(expr: str) -> dict[str, int]:
                     summarize_inline_aggs += 1
                     break
 
-    time_calls = len(REPEATED_CALC_TIME_RE.findall(cleaned))
+    # Count only genuinely duplicated CALCULATE(...) calls containing time-intelligence
+    # (distinct calls like CurYTD vs PriorYTD are not flagged).
+    time_calc_sigs: dict[str, int] = {}
+    for args in _iter_call_args(cleaned, "CALCULATE"):
+        sig = re.sub(r"\s+", " ", ",".join(args)).strip().upper()
+        if REPEATED_CALC_TIME_RE.search(sig):
+            time_calc_sigs[sig] = time_calc_sigs.get(sig, 0) + 1
+    repeated_time_calc = sum(cnt - 1 for cnt in time_calc_sigs.values() if cnt > 1)
+
     calc_calls = len(re.findall(r"\bCALCULATE\s*\(", upper))
-    repeated_time_calc = max(0, calc_calls - 1) if time_calls >= 2 else 0
     all_bare_table = len(ALL_BARE_TABLE_RE.findall(cleaned)) if calc_calls > 0 else 0
 
     iterator_callbacks = 0
@@ -452,26 +463,35 @@ def count_antipatterns(expr: str) -> dict[str, int]:
 
 
 def extract_candidate(raw_text: str) -> tuple[str, str | None, str]:
-    """Parse model output into (action, dax_or_none, why)."""
+    """Parse model output into (action, dax_or_none, why) using balanced JSON decoding."""
     text = (raw_text or "").strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
-    blob = fence.group(1) if fence else text
-    if not blob.startswith("{"):
-        start = blob.find("{")
-        end = blob.rfind("}")
-        if start != -1 and end > start:
-            blob = blob[start : end + 1]
-    try:
-        obj = json.loads(blob)
-    except json.JSONDecodeError:
+
+    decoder = json.JSONDecoder()
+    objs: list[dict[str, Any]] = []
+    idx = 0
+    n = len(text)
+    while idx < n:
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                objs.append(obj)
+            idx = max(end, brace + 1)
+        except json.JSONDecodeError:
+            idx = brace + 1
+
+    if not objs:
         return "parse_error", None, "invalid_json"
-    if not isinstance(obj, dict):
-        return "parse_error", None, "json_not_object"
-    action = str(obj.get("action") or "").strip().lower()
-    dax_raw = obj.get("dax")
+
+    action_objs = [o for o in objs if "action" in o]
+    chosen = action_objs[-1] if action_objs else objs[-1]
+    action = str(chosen.get("action") or "").strip().lower()
+    dax_raw = chosen.get("dax")
     dax = strip_measure_header(str(dax_raw)) if dax_raw is not None else None
-    why = str(obj.get("why") or "").strip()
+    why = str(chosen.get("why") or "").strip()
     return action, dax, why
 
 

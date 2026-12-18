@@ -106,13 +106,43 @@ def lint_dax(
     }
 
 
+def load_lint_config(search_dir: Path | None = None, config_path: Path | None = None) -> dict[str, Any]:
+    """Load optional .daxlint.json settings (fail_on, ignore)."""
+    candidates: list[Path] = []
+    if config_path is not None:
+        candidates.append(Path(config_path))
+    elif search_dir is not None:
+        d = Path(search_dir)
+        candidates.extend([d / ".daxlint.json", d.parent / ".daxlint.json"])
+
+    for p in candidates:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                fail_on = str(raw.get("fail_on") or "warning").strip().lower()
+                if fail_on not in ("warning", "error"):
+                    fail_on = "warning"
+                ignore = {
+                    str(c).strip().lower()
+                    for c in (raw.get("ignore") or [])
+                    if str(c).strip()
+                }
+                return {"fail_on": fail_on, "ignore": ignore, "config_file": str(p)}
+    return {"fail_on": "warning", "ignore": set(), "config_file": None}
+
+
 def audit_tmdl_model(
     model_dir: Path,
     *,
     ignore_rules: set[str] | None = None,
-    fail_on: str = "warning",
+    fail_on: str | None = None,
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
     """Lint every measure and calculation item across all tables/*.tmdl files in a TMDL folder."""
+    cfg = load_lint_config(search_dir=model_dir, config_path=config_path)
+    effective_ignore = set(cfg["ignore"]) | {r.strip().lower() for r in (ignore_rules or set()) if r.strip()}
+    effective_fail_on = fail_on if fail_on is not None else cfg["fail_on"]
+
     schema = load_tmdl_schema(model_dir)
     measures = load_tmdl_measures(model_dir)
     results: list[dict[str, Any]] = []
@@ -121,8 +151,8 @@ def audit_tmdl_model(
         r = lint_dax(
             m["dax"],
             schema=schema,
-            ignore_rules=ignore_rules,
-            fail_on=fail_on,
+            ignore_rules=effective_ignore,
+            fail_on=effective_fail_on,
             strip_header=False,
         )
         if not r["ok"]:
@@ -201,21 +231,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--fail-on",
         choices=["warning", "error"],
-        default="warning",
-        help="Exit non-zero on warnings and errors (default) or errors only",
+        default=None,
+        help="Exit non-zero on warnings and errors (default) or errors only (overrides .daxlint.json)",
     )
     ap.add_argument(
         "--ignore",
         default="",
-        help="Comma-separated rule codes to suppress (e.g. raw_div,all_bare_table_in_calc)",
+        help="Comma-separated rule codes to suppress (merged with .daxlint.json)",
     )
+    ap.add_argument("--config", type=Path, default=None, help="Optional path to .daxlint.json config")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
 
     ignore_rules = {c.strip().lower() for c in args.ignore.split(",") if c.strip()}
 
     if args.audit_tmdl is not None:
-        report = audit_tmdl_model(args.audit_tmdl, ignore_rules=ignore_rules, fail_on=args.fail_on)
+        report = audit_tmdl_model(
+            args.audit_tmdl,
+            ignore_rules=ignore_rules,
+            fail_on=args.fail_on,
+            config_path=args.config,
+        )
         if args.sarif is not None:
             args.sarif.write_text(json.dumps(audit_report_to_sarif(report), indent=2) + "\n", encoding="utf-8")
         if args.json:
@@ -232,9 +268,12 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"    [{issue['severity'].upper()}] {issue['code']}: {issue['hint']}")
         return 0 if report["ok"] else 1
 
+    cfg = load_lint_config(search_dir=args.tmdl_dir, config_path=args.config)
+    effective_ignore = set(cfg["ignore"]) | ignore_rules
+    effective_fail_on = args.fail_on if args.fail_on is not None else cfg["fail_on"]
     expr = args.dax if args.dax is not None else sys.stdin.read()
     schema = load_tmdl_schema(args.tmdl_dir) if args.tmdl_dir else None
-    result = lint_dax(expr, schema=schema, ignore_rules=ignore_rules, fail_on=args.fail_on)
+    result = lint_dax(expr, schema=schema, ignore_rules=effective_ignore, fail_on=effective_fail_on)
 
     if args.json:
         print(json.dumps(result))

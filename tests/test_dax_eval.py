@@ -577,3 +577,82 @@ def test_tmdl_audit_preserves_boolean_measure_rhs(tmp_path: Path) -> None:
     report = audit_tmdl_model(tmp_path)
     assert report["ok"], report["results"]
     assert report["measures_total"] == 2
+
+
+def test_repeated_time_calc_flags_duplicates_not_distinct_periods() -> None:
+    distinct_ok = (
+        'VAR CurYTD = CALCULATE([Revenue], DATESYTD(\'Calendar\'[Date], "6/30"))\n'
+        'VAR PriorYTD = CALCULATE([Revenue], DATESYTD(SAMEPERIODLASTYEAR(\'Calendar\'[Date]), "6/30"))\n'
+        "RETURN DIVIDE(CurYTD - PriorYTD, PriorYTD)"
+    )
+    assert count_antipatterns(distinct_ok)["repeated_time_calc"] == 0
+
+    dup_bad = (
+        "DIVIDE([Revenue] - CALCULATE([Revenue], SAMEPERIODLASTYEAR('Calendar'[Date])), "
+        "CALCULATE([Revenue], SAMEPERIODLASTYEAR('Calendar'[Date])))"
+    )
+    assert count_antipatterns(dup_bad)["repeated_time_calc"] == 1
+
+
+def test_extract_candidate_handles_braces_in_dax_and_prose_preamble() -> None:
+    raw = (
+        'Note: use set syntax {"Promo", "VIP"} for SE pushdown.\n'
+        "```json\n"
+        '{"action": "optimize", "dax": "CALCULATE(SUM(Sales[Net Amount]), KEEPFILTERS(Sales[Order Type] IN {\\"Promo\\", \\"VIP\\"}))", "why": "SE pushdown"}\n'
+        "```"
+    )
+    action, dax, why = extract_candidate(raw)
+    assert action == "optimize"
+    assert dax is not None and '{"Promo", "VIP"}' in dax
+    assert why == "SE pushdown"
+
+
+def test_extract_candidate_prefers_last_action_object_on_self_correction() -> None:
+    raw = (
+        'Draft: {"action": "optimize", "dax": "IFERROR(1/0, 0)", "why": "draft"}\n'
+        'Final: {"action": "optimize", "dax": "DIVIDE(1, 2)", "why": "clean"}'
+    )
+    action, dax, why = extract_candidate(raw)
+    assert action == "optimize"
+    assert dax == "DIVIDE(1, 2)"
+    assert why == "clean"
+
+
+def test_schema_binder_allows_qualified_table_measure_refs() -> None:
+    schema = {
+        "name": "Demo",
+        "tables": {
+            "Sales": {"columns": ["Net Amount"], "measures": ["Revenue"]},
+        },
+    }
+    ok, missing = check_schema_refs("DIVIDE(Sales[Revenue], 100)", schema)
+    assert ok and missing == []
+
+    bad, missing = check_schema_refs("DIVIDE(Sales[Fake Metric], 100)", schema)
+    assert not bad
+    assert any("Fake Metric" in m for m in missing)
+
+
+def test_daxlint_json_config_is_autoloaded_and_cli_overrides(tmp_path: Path) -> None:
+    pbip = tmp_path / "Configured.SemanticModel"
+    tables = pbip / "definition" / "tables"
+    tables.mkdir(parents=True)
+    (tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn 'Net Amount'\n"
+        "\tcolumn Qty\n"
+        "\tmeasure 'Avg Price' = SUM(Sales[Net Amount]) / SUM(Sales[Qty])\n",
+        encoding="utf-8",
+    )
+    (pbip / ".daxlint.json").write_text(
+        json.dumps({"fail_on": "error", "ignore": ["raw_div"]}),
+        encoding="utf-8",
+    )
+    report_cfg = audit_tmdl_model(pbip)
+    assert report_cfg["ok"], report_cfg["results"]
+    assert report_cfg["results"][0]["issues"] == []
+
+    # Removing ignore leaves raw_div as a warning: fail_on="error" passes, fail_on="warning" fails.
+    (pbip / ".daxlint.json").write_text(json.dumps({"fail_on": "error", "ignore": []}), encoding="utf-8")
+    assert audit_tmdl_model(pbip)["ok"]
+    assert not audit_tmdl_model(pbip, fail_on="warning")["ok"]
