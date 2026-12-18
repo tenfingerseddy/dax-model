@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import json
 import re
-from typing import Any
+from typing import Any, Callable
 
 FORBIDDEN_STATEMENT_RE = re.compile(
     r"\b(?:EVALUATE|DEFINE|ORDER\s+BY|START\s+AT|MPARAMETER)\b",
@@ -505,6 +505,7 @@ def grade_item(
     item: dict[str, Any],
     action: str,
     dax: str | None,
+    external_syntax_fn: Callable[[str], tuple[bool, list[str]]] | None = None,
 ) -> DaxGradeResult:
     """Grade one candidate response against a benchmark item."""
     expect_action = item["expect_action"].lower()
@@ -550,6 +551,11 @@ def grade_item(
 
     candidate = strip_measure_header(dax or "")
     safe_ok, safety_errors = check_dax_safety(candidate)
+    if external_syntax_fn is not None and candidate.strip():
+        ext_ok, ext_diags = external_syntax_fn(candidate)
+        if not ext_ok:
+            safe_ok = False
+            safety_errors = list(safety_errors) + [f"dax_parser:{d}" for d in ext_diags]
     schema_ok, missing_refs = check_schema_refs(candidate, item["schema"])
     iferror_violation = bool(IFERROR_RE.search(strip_dax_comments_and_strings(candidate)))
     keepfilters_trap = bool(

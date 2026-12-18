@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import statistics
 import time
@@ -19,7 +20,9 @@ from dax_eval.checker import (
     extract_candidate,
     grade_item,
     strip_dax_comments_and_strings,
+    strip_measure_header,
 )
+from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker
 from dax_eval.prompts import build_messages
 
 DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
@@ -59,7 +62,10 @@ def chat_completion(
     return content, elapsed_ms
 
 
-def run_oracle(items: list[dict[str, Any]]) -> dict[str, Any]:
+def run_oracle(
+    items: list[dict[str, Any]],
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+) -> dict[str, Any]:
     """Verify every gold answer passes and every buggy baseline is rejected."""
     t0 = time.perf_counter()
     gold_results = []
@@ -69,14 +75,14 @@ def run_oracle(items: list[dict[str, Any]]) -> dict[str, Any]:
     buggy_survivors: list[str] = []
 
     for item in items:
-        res = grade_item(item, item["expect_action"], item.get("gold_dax"))
+        res = grade_item(item, item["expect_action"], item.get("gold_dax"), external_syntax_fn=external_syntax_fn)
         gold_results.append(res)
         if not res.passed:
             gold_failures.append({"id": item["id"], "reason": res.reason})
 
         if item["expect_action"] in ("optimize", "fix") and item.get("baseline_dax"):
             buggy_checked += 1
-            base_res = grade_item(item, item["expect_action"], item["baseline_dax"])
+            base_res = grade_item(item, item["expect_action"], item["baseline_dax"], external_syntax_fn=external_syntax_fn)
             if not base_res.passed:
                 buggy_rejected += 1
             else:
@@ -99,13 +105,22 @@ def run_oracle(items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _static_repair_issues(dax: str, schema: dict[str, Any]) -> list[str]:
-    """Return concise static-check issues for one live self-repair turn."""
+def _static_repair_issues(
+    dax: str,
+    schema: dict[str, Any],
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+) -> list[str]:
+    """Return concise static-check and optional external parser issues for one live self-repair turn."""
     issues: list[str] = []
-    safe_ok, safety_errors = check_dax_safety(dax)
+    candidate = strip_measure_header(dax)
+    safe_ok, safety_errors = check_dax_safety(candidate)
     if not safe_ok:
         issues.extend(f"syntax/safety: {e}" for e in safety_errors)
-    schema_ok, missing_refs = check_schema_refs(dax, schema)
+    if external_syntax_fn is not None and candidate.strip():
+        ext_ok, ext_diags = external_syntax_fn(candidate)
+        if not ext_ok:
+            issues.extend(f"dax-parser: {d}" for d in ext_diags)
+    schema_ok, missing_refs = check_schema_refs(candidate, schema)
     if not schema_ok:
         issues.extend(f"missing schema ref: {r}" for r in missing_refs)
     stripped = strip_dax_comments_and_strings(dax)
@@ -128,6 +143,8 @@ def run_live(
     temperature: float,
     api_key: str | None,
     self_repair: int = 0,
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+    syntax_checker_cmd: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a live OpenAI-compatible model endpoint on the benchmark suite."""
     records: list[dict[str, Any]] = []
@@ -159,7 +176,7 @@ def run_live(
             if action == "parse_error" or not dax:
                 issues = ["Return one valid JSON object with action, dax, and why."]
             else:
-                issues = _static_repair_issues(dax, item["schema"])
+                issues = _static_repair_issues(dax, item["schema"], external_syntax_fn=external_syntax_fn)
 
             if not issues:
                 break
@@ -176,7 +193,7 @@ def run_live(
         if rounds > 1:
             repaired_count += 1
         latencies.append(total_ms)
-        grade = grade_item(item, action, dax)
+        grade = grade_item(item, action, dax, external_syntax_fn=external_syntax_fn)
         records.append(
             {
                 "id": item["id"],
@@ -209,6 +226,7 @@ def run_live(
         "base_url": base_url,
         "model": model,
         "self_repair": self_repair,
+        "syntax_checker_cmd": syntax_checker_cmd,
         "repaired_count": repaired_count,
         "items_total": n,
         "live_passed": passed,
@@ -232,9 +250,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--self-repair", type=int, default=0, help="Max static-check repair turns (0 = strict Pass@1)")
+    ap.add_argument(
+        "--syntax-checker-cmd",
+        default=os.environ.get("DAX_PARSER_CMD") or None,
+        help="Optional external DAX syntax parser command (reads DAX on stdin, emits JSON {ok, diagnostics})",
+    )
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
+
+    external_syntax_fn = (
+        make_command_syntax_checker(args.syntax_checker_cmd) if args.syntax_checker_cmd else None
+    )
 
     suite = json.loads(args.benchmark.read_text(encoding="utf-8"))
     items = list(suite["items"])
@@ -242,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         items = items[: args.limit]
 
     if args.mode == "oracle":
-        summary = run_oracle(items)
+        summary = run_oracle(items, external_syntax_fn=external_syntax_fn)
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(summary))
@@ -260,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         temperature=args.temperature,
         api_key=args.api_key,
         self_repair=args.self_repair,
+        external_syntax_fn=external_syntax_fn,
+        syntax_checker_cmd=args.syntax_checker_cmd,
     )
     if args.out:
         args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

@@ -16,6 +16,14 @@ from dax_eval.checker import (
     strip_measure_header,
 )
 from dax_eval.compare import compare_runs, format_markdown
+from dax_eval.leaderboard import (
+    DEFAULT_ENTRIES_DIR,
+    build_entry_from_run,
+    load_entries,
+    render_leaderboard_markdown,
+    validate_entry,
+)
+from dax_eval.parser_bridge import make_command_syntax_checker
 from dax_eval.prompts import build_messages
 from dax_eval.runner import DEFAULT_BENCHMARK, run_live, run_oracle
 
@@ -298,3 +306,84 @@ def test_compare_runs_reports_gains_regressions_and_markdown() -> None:
     assert "qwen4-base vs qwen4-dax-lora" in md
     assert "+25.0 pp" in md
     assert "Fixed IDs: a1, b1" in md
+
+
+def test_leaderboard_entries_validate_and_render() -> None:
+    entries, errors = load_entries(DEFAULT_ENTRIES_DIR)
+    assert errors == []
+    assert len(entries) >= 4
+    md = render_leaderboard_markdown(entries)
+    assert "# Open DAX Model Leaderboard" in md
+    assert "dax-model Qwen4-35B-A3B LoRA v3" in md
+    assert "dax-model Qwen3-4B Starter" in md
+
+
+def test_leaderboard_submit_and_schema_rejections() -> None:
+    live_run = {
+        "mode": "live",
+        "model": "community-dax-7b",
+        "self_repair": 0,
+        "syntax_checker_cmd": "dax-parse-json",
+        "items_total": 100,
+        "live_pass_rate": 0.84,
+        "live_syntax_rate": 0.99,
+        "live_schema_ok_rate": 0.97,
+        "live_zero_iferror_rate": 1.0,
+        "live_median_latency_ms": 620.4,
+        "by_category": {"filter_to_keepfilters": {"total": 8, "passed": 7}},
+    }
+    entry = build_entry_from_run(
+        live_run,
+        entry_id="community-dax-7b-q4km",
+        model_name="Community DAX 7B",
+        model_url="https://huggingface.co/example/community-dax-7b",
+        base_model="Qwen/Qwen2.5-7B-Instruct",
+        artifact_type="standalone",
+        params_total_b=7,
+        params_active_b=7,
+        quant="Q4_K_M",
+        license_name="Apache-2.0",
+        hardware="Apple M3 16 GB",
+        runtime="llama.cpp",
+        contributor="@example",
+        reproduce_cmd="llama-server -m community-dax-7b.gguf --port 8080",
+    )
+    assert entry["size_class"] == "workstation"
+    assert entry["scores"]["dax_bench_100_pass_at_1"] == 84.0
+    assert entry["scores"]["parser_verified"] is True
+    assert validate_entry(entry, expected_slug="community-dax-7b-q4km") == []
+
+    bad = dict(entry)
+    bad["size_class"] = "edge"  # mismatch for 7B standalone
+    bad["model_url"] = "not-a-url"
+    errs = validate_entry(bad, expected_slug="wrong-slug")
+    assert any("filename stem" in e for e in errs)
+    assert any("size_class" in e for e in errs)
+    assert any("model_url" in e for e in errs)
+
+
+def test_external_parser_bridge_grades_and_guides_self_repair(tmp_path: Path) -> None:
+    parser_script = tmp_path / "mock_dax_parser.py"
+    parser_script.write_text(
+        "import json, sys\n"
+        "src = sys.stdin.read()\n"
+        "if 'BADTOKEN' in src:\n"
+        "    print(json.dumps({'ok': False, 'diagnostics': [{'code': 'DAX1001', 'span': '0..8', 'message': 'Unexpected token BADTOKEN'}]}))\n"
+        "    sys.exit(1)\n"
+        "print(json.dumps({'ok': True, 'diagnostics': []}))\n",
+        encoding="utf-8",
+    )
+    checker = make_command_syntax_checker(f"python3 {parser_script}")
+    ok, diags = checker("SUM(Sales[Net Amount])")
+    assert ok and diags == []
+    ok2, diags2 = checker("BADTOKEN + 1")
+    assert not ok2 and "DAX1001@0..8: Unexpected token BADTOKEN" in diags2
+
+    suite = json.loads(Path(DEFAULT_BENCHMARK).read_text(encoding="utf-8"))
+    item = next(it for it in suite["items"] if it["id"] == "kf_01")
+    fail_res = grade_item(item, "optimize", "BADTOKEN + " + item["gold_dax"], external_syntax_fn=checker)
+    assert not fail_res.passed
+    assert not fail_res.safe_syntax
+    assert any("dax_parser:DAX1001@0..8" in e for e in fail_res.safety_errors)
+    pass_res = grade_item(item, "optimize", item["gold_dax"], external_syntax_fn=checker)
+    assert pass_res.passed

@@ -14,10 +14,11 @@ Run command: `./eval.sh` (exits 0 on pass and prints a single JSON summary line)
 ## What `./eval.sh` checks on every run
 
 1. **Weight and repo hygiene:** Fails if any model weight file is tracked in git, any tracked file exceeds 1 MiB, or public Markdown docs contain em/en dashes.
-2. **Docs, licence, and model card sanity:** Verifies `LICENSE` is Apache-2.0, `PLAN.md`, `EVAL.md`, `README.md`, and `MODEL_CARD.md` exist, and `MODEL_CARD.md` has valid Hugging Face YAML front matter (`license: apache-2.0`) and both artifact SHA-256 hashes. If the local 77 MiB LoRA exists in `~/.cache/dax-specialist/`, verifies its live SHA-256 matches `MODEL_CARD.md`.
+2. **Docs, licence, and model card sanity:** Verifies `LICENSE` is Apache-2.0, `PLAN.md`, `EVAL.md`, `README.md`, `MODEL_CARD.md`, `LEADERBOARD.md`, and `CONTRIBUTING.md` exist with zero em/en dashes, and `MODEL_CARD.md` has valid Hugging Face YAML front matter (`license: apache-2.0`) and both artifact SHA-256 hashes. If the local 77 MiB LoRA exists in `~/.cache/dax-specialist/`, verifies its live SHA-256 matches `MODEL_CARD.md`.
 3. **Unit tests:** Runs `python3 -m pytest --basetemp ~/.cache/dax-model-pytest -q tests/`.
-4. **Benchmark oracle gate:** Runs `python3 -m dax_eval.runner --mode oracle` against `benchmarks/dax_bench_100.json` (requiring `oracle_gold_pass_rate == 1.0` and `buggy_baseline_reject_rate == 1.0`).
-5. **Optional live model check:** When `DAX_EVAL_BASE_URL` is set, runs `python3 -m dax_eval.runner --mode live --base-url "$DAX_EVAL_BASE_URL"` and adds live accuracy and latency metrics to the JSON output.
+4. **Benchmark oracle gate:** Runs `python3 -m dax_eval.runner --mode oracle` against `benchmarks/dax_bench_100.json` (requiring `oracle_gold_pass_rate == 1.0` and `buggy_baseline_reject_rate == 1.0`). All 120 gold and baseline formulas in `benchmarks/dax_bench_100.json` are also verified with 0 syntax diagnostics against sibling parser `tenfingerseddy/dax-parser`.
+5. **Community leaderboard integrity:** Runs `python3 -m dax_eval.leaderboard validate` to verify every `leaderboard/entries/*.json` submission schema and confirm `LEADERBOARD.md` is rendered cleanly in sync.
+6. **Optional live model check:** When `DAX_EVAL_BASE_URL` is set, runs `python3 -m dax_eval.runner --mode live --base-url "$DAX_EVAL_BASE_URL"` (optionally with `DAX_PARSER_CMD` for strict external grammar verification) and adds live accuracy and latency metrics to the JSON output.
 
 ## Keep / Revert Rule
 

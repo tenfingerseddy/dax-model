@@ -1,0 +1,33 @@
+{
+  "id": "qwen3-4b-base",
+  "model_name": "Qwen3-4B (untrained base)",
+  "model_url": "https://huggingface.co/Qwen/Qwen3-4B",
+  "base_model": "Qwen/Qwen3-4B",
+  "artifact_type": "base",
+  "params_total_b": 4,
+  "params_active_b": 4,
+  "size_class": "edge",
+  "quant": "Q4_K_M",
+  "license": "Apache-2.0",
+  "hardware": "2-core CPU (4.45 GiB RAM)",
+  "runtime": "llama.cpp",
+  "date": "2026-12-16",
+  "contributor": "@tenfingerseddy",
+  "verification": "certified_maintainer",
+  "benchmark_suite": "nature_dax_l1_l2_certified",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "l1_certified": 43,
+    "l2_certified": null,
+    "syntax_rate": null,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": null,
+    "median_latency_ms": null,
+    "tok_per_sec": 4.89,
+    "ram_gib": 4.45,
+    "parser_verified": false
+  },
+  "reproduce_cmd": "llama-server -m Qwen3-4B-Q4_K_M.gguf -c 8192 -ngl 0 --port 8080",
+  "notes": "Untrained 4B baseline before DAX RL fine-tuning."
+}

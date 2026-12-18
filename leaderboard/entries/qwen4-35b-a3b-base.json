@@ -1,0 +1,33 @@
+{
+  "id": "qwen4-35b-a3b-base",
+  "model_name": "Qwen4-35B-A3B (untrained base)",
+  "model_url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF",
+  "base_model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "artifact_type": "base",
+  "params_total_b": 35,
+  "params_active_b": 3,
+  "size_class": "flagship",
+  "quant": "UD-IQ4_XS",
+  "license": "Apache-2.0",
+  "hardware": "4-core CPU (23.2 GiB RAM)",
+  "runtime": "llama.cpp",
+  "date": "2026-12-16",
+  "contributor": "@tenfingerseddy",
+  "verification": "certified_maintainer",
+  "benchmark_suite": "nature_dax_l1_l2_certified",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "l1_certified": 49,
+    "l2_certified": 24,
+    "syntax_rate": null,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": null,
+    "median_latency_ms": null,
+    "tok_per_sec": 8.29,
+    "ram_gib": 23.2,
+    "parser_verified": false
+  },
+  "reproduce_cmd": "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf -c 8192 -fa on --port 8080",
+  "notes": "Untrained baseline before attaching the 77 MiB DAX LoRA."
+}

@@ -1,10 +1,14 @@
 # DAX Authoring Model
 
-Open-weight local models and a reproducible 100-item benchmark for Power BI and Microsoft Fabric DAX authoring, optimization, and debugging.
+A community-driven open DAX model resource: Apache-2.0 local models, a reproducible 100-item DAX benchmark, and a public leaderboard for comparing Power BI and Microsoft Fabric DAX models of every size.
 
-Both model artifacts are clean-room Apache-2.0 weights built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
+Reference model weights are clean-room Apache-2.0 artifacts built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
 
-## Models
+- **[LEADERBOARD.md](LEADERBOARD.md):** Open DAX model directory and scores grouped by size class (`<= 4B`, `4B-16B`, `16B+`, and API baselines).
+- **[CONTRIBUTING.md](CONTRIBUTING.md):** Benchmark any local or fine-tuned DAX model and submit it to the leaderboard in 3 steps.
+- **[tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser):** Sibling MIT .NET DAX parser used to verify all 120 gold and baseline formulas in this benchmark with zero syntax diagnostics.
+
+## Reference models
 
 | Artifact | Base model | Size | Speed and RAM (CPU) | Certified score | SHA-256 (prefix) |
 |---|---|---:|---|---|---|
@@ -56,10 +60,10 @@ DAX_EVAL_BASE_URL=http://127.0.0.1:11434 DAX_EVAL_MODEL=dax-model-4b ./eval.sh
 
 ## Run the 100-item DAX benchmark
 
-This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval` and `dax-compare` commands with `pip install -e .`.
+This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval`, `dax-compare`, and `dax-leaderboard` commands with `pip install -e .`.
 
 ```bash
-# 1. Offline hygiene, unit tests, and 100-item benchmark oracle check (< 2 seconds)
+# 1. Offline hygiene, unit tests, 100-item oracle, and leaderboard validation (< 2 seconds)
 ./eval.sh
 
 # 2. Evaluate any live local llama-server, Ollama, or OpenAI-compatible endpoint
@@ -69,9 +73,16 @@ DAX_EVAL_BASE_URL=http://127.0.0.1:8080 DAX_EVAL_MODEL=dax-model ./eval.sh
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model base --out base.json
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
 python3 -m dax_eval.compare base.json lora.json
+
+# 4. Optional: enforce full compiler grammar checks using an external dax-parser command
+python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora \
+  --self-repair 1 --syntax-checker-cmd "dax-parse-json" --out lora-verified.json
+
+# 5. Submit your benchmarked model to the community leaderboard (see CONTRIBUTING.md)
+python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name "My DAX Model" ... --write-leaderboard
 ```
 
-For full-fidelity .NET DAX syntax parsing and AST rewriting in Power BI and Fabric tools, see sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
+Every gold and baseline expression in `benchmarks/dax_bench_100.json` (120/120 formulas) parses with zero diagnostics in sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
 
 ## What the benchmark checks
 

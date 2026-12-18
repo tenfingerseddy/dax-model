@@ -36,7 +36,7 @@ for rel in tracked:
         errors.append(f"file_over_1mib:{rel}:{sz}")
 
 # Check required docs and zero em/en dashes
-required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md"]
+required_docs = ["PLAN.md", "EVAL.md", "README.md", "MODEL_CARD.md", "LEADERBOARD.md", "CONTRIBUTING.md"]
 for name in required_docs:
     p = root / name
     if not p.is_file():
@@ -97,7 +97,10 @@ TESTS_PASSED="$(python3 -c 'import re,sys; m=re.search(r"(\d+)\s+passed", sys.ar
 # 3. Offline 100-item oracle benchmark check
 ORACLE_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.runner --mode oracle)"
 
-# 4. Optional live endpoint check when DAX_EVAL_BASE_URL is provided
+# 4. Community leaderboard JSON + LEADERBOARD.md sync validation
+LEADERBOARD_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.leaderboard validate)"
+
+# 5. Optional live endpoint check when DAX_EVAL_BASE_URL is provided
 LIVE_JSON="null"
 if [ -n "${DAX_EVAL_BASE_URL:-}" ]; then
   LIVE_JSON="$(PYTHONPATH="$REPO_ROOT" python3 -m dax_eval.runner \
@@ -105,6 +108,7 @@ if [ -n "${DAX_EVAL_BASE_URL:-}" ]; then
     --base-url "$DAX_EVAL_BASE_URL" \
     --model "${DAX_EVAL_MODEL:-dax-model}" \
     --self-repair "${DAX_EVAL_SELF_REPAIR:-0}" \
+    ${DAX_PARSER_CMD:+--syntax-checker-cmd "$DAX_PARSER_CMD"} \
     ${DAX_EVAL_API_KEY:+--api-key "$DAX_EVAL_API_KEY"} \
     ${DAX_EVAL_LIMIT:+--limit "$DAX_EVAL_LIMIT"})"
 fi
@@ -112,23 +116,26 @@ fi
 T1_MS="$(python3 -c 'import time; print(int(time.time()*1000))')"
 ELAPSED_MS="$((T1_MS - T0_MS))"
 
-python3 - "$HYGIENE_JSON" "$TESTS_PASSED" "$ORACLE_JSON" "$LIVE_JSON" "$ELAPSED_MS" <<'PY'
+python3 - "$HYGIENE_JSON" "$TESTS_PASSED" "$ORACLE_JSON" "$LEADERBOARD_JSON" "$LIVE_JSON" "$ELAPSED_MS" <<'PY'
 import json, sys
 
 hygiene = json.loads(sys.argv[1])
 tests_passed = int(sys.argv[2])
 oracle = json.loads(sys.argv[3])
-live = json.loads(sys.argv[4]) if sys.argv[4] != "null" else None
-elapsed_ms = int(sys.argv[5])
+leaderboard = json.loads(sys.argv[4])
+live = json.loads(sys.argv[5]) if sys.argv[5] != "null" else None
+elapsed_ms = int(sys.argv[6])
 
 summary = {
     "ok": hygiene["hygiene_ok"]
     and oracle["oracle_gold_pass_rate"] == 1.0
     and oracle["buggy_baseline_reject_rate"] == 1.0
+    and leaderboard["ok"]
     and tests_passed > 0,
     "oracle_gold_pass_rate": oracle["oracle_gold_pass_rate"],
     "buggy_baseline_reject_rate": oracle["buggy_baseline_reject_rate"],
     "items_total": oracle["items_total"],
+    "leaderboard_entries": leaderboard["entries"],
     "tests_passed": tests_passed,
     "max_tracked_kb": hygiene["max_tracked_kb"],
     "local_lora_sha256": hygiene["local_lora_sha256"],
