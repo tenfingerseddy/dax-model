@@ -1,5 +1,0 @@
-table Store
-	column 'Store Key'
-	column Region
-	column Channel
-	column 'Store Name'

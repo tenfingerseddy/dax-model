@@ -1,8 +1,8 @@
 # DAX Authoring Model
 
-Open-weight local models and a reproducible benchmark for Power BI and Microsoft Fabric DAX authoring, optimization, and debugging.
+Open-weight local models and a reproducible 100-item benchmark for Power BI and Microsoft Fabric DAX authoring, optimization, and debugging.
 
-Both model artifacts are clean-room Apache-2.0 weights built to run 100% locally with `llama.cpp` and zero data egress. Model weights live on Hugging Face, not in this Git repository.
+Both model artifacts are clean-room Apache-2.0 weights built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
 
 ## Models
 
@@ -54,63 +54,24 @@ ollama create dax-model-35b -f ollama/Modelfile.qwen4-35b-lora
 DAX_EVAL_BASE_URL=http://127.0.0.1:11434 DAX_EVAL_MODEL=dax-model-4b ./eval.sh
 ```
 
-### Ask your local DAX model against a real TMDL folder
+## Run the 100-item DAX benchmark
 
-Use the bundled `examples/retail_star` or `examples/au_ledger` TMDL models, or point `--tmdl-dir` / `--audit-tmdl` at your own Power BI PBIP `*.SemanticModel` folder (`definition/tables/` is auto-detected). The CLI reads your schema, calls `llama-server` or Ollama, lints the returned DAX, and runs up to 1 static-linter repair turn automatically:
-
-```bash
-# Author a new measure from a business request
-python3 -m dax_eval.ask \
-  --tmdl-dir examples/retail_star \
-  --mode author \
-  --table Sales \
-  --name "AU FY YTD Shipped Revenue" \
-  --ask "Australian July-June FY YTD Revenue by inactive Ship Date" \
-  --base-url http://127.0.0.1:8080
-
-# Optimize an existing slow measure
-python3 -m dax_eval.ask \
-  --tmdl-dir examples/retail_star \
-  --mode optimize \
-  --table Sales \
-  --name "High Value Electronics Sales" \
-  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500), FILTER(Product, Product[Category] = "Electronics"))' \
-  --base-url http://127.0.0.1:8080
-
-# Read-only whole-model audit + verified unified-diff fix suggestions for flagged measures only
-python3 -m dax_eval.ask \
-  --audit-tmdl ./MyModel.SemanticModel \
-  --base-url http://127.0.0.1:8080 \
-  --diff \
-  --out suggested-fixes.json
-```
-
-## Run the local benchmark and TMDL linter
-
-This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval`, `dax-lint`, `dax-ask`, and `dax-compare` commands with `pip install -e .`.
+This repo needs only Python 3.10+ (standard library) and `pytest` for unit tests. You can also install the `dax-eval` and `dax-compare` commands with `pip install -e .`.
 
 ```bash
-# 1. Offline hygiene, unit tests, TMDL example audits, and 100-item oracle check (< 4 seconds)
+# 1. Offline hygiene, unit tests, and 100-item benchmark oracle check (< 2 seconds)
 ./eval.sh
 
 # 2. Evaluate any live local llama-server, Ollama, or OpenAI-compatible endpoint
 DAX_EVAL_BASE_URL=http://127.0.0.1:8080 DAX_EVAL_MODEL=dax-model ./eval.sh
 
-# Or run two models and compare them head-to-head
+# 3. Compare two models head-to-head (for example base vs LoRA, Pass@1 vs 1-turn self-repair)
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model base --out base.json
 python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model dax-lora --self-repair 1 --out lora.json
 python3 -m dax_eval.compare base.json lora.json
-
-# 3. Audit every measure and calculation item in a Power BI / Fabric TMDL folder (optional SARIF 2.1.0, .daxlint.json, --fail-on, --ignore)
-python3 -m dax_eval.lint --audit-tmdl examples/retail_star --sarif dax-lint.sarif
-python3 -m dax_eval.lint --audit-tmdl examples/au_ledger --fail-on error
-python3 -m dax_eval.lint --audit-tmdl examples/calc_group_star --ignore raw_div
-
-# 4. Lint a single DAX measure against a TMDL schema (checks columns, bare [Measure] names, and VertiPaq traps)
-python3 -m dax_eval.lint \
-  --tmdl-dir examples/retail_star \
-  --dax 'CALCULATE(SUM(Sales[Net Amount]), FILTER(Sales, Sales[Net Amount] > 500))'
 ```
+
+For full-fidelity .NET DAX syntax parsing and AST rewriting in Power BI and Fabric tools, see sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
 
 ## What the benchmark checks
 

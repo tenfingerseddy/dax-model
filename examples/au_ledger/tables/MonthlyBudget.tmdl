@@ -1,4 +1,0 @@
-table MonthlyBudget
-	column YearMonth
-	column 'Cost Centre'
-	column 'Budget Amount'

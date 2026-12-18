@@ -1,5 +1,0 @@
-table Calendar
-	column Date
-	column Year
-	column YearMonth
-	column 'AU FY'

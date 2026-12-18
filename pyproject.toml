@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dax-model-eval"
-version = "0.9.0"
-description = "Zero-dependency local DAX eval harness, TMDL linter (with SARIF), benchmark comparator, and CLI assistant for open-weight Power BI and Microsoft Fabric DAX models."
+version = "1.0.0"
+description = "Zero-dependency local DAX benchmark runner and scoreboard comparator for open-weight Power BI and Microsoft Fabric DAX models."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
@@ -17,8 +17,6 @@ Models = "https://huggingface.co/tenfingers/dax-model"
 
 [project.scripts]
 dax-eval = "dax_eval.runner:main"
-dax-lint = "dax_eval.lint:main"
-dax-ask = "dax_eval.ask:main"
 dax-compare = "dax_eval.compare:main"
 
 [tool.setuptools.packages.find]

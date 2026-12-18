@@ -1,4 +1,0 @@
-table Accounts
-	column 'Account Key'
-	column 'Account Type'
-	column 'Account Name'

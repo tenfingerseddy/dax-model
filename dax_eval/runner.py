@@ -10,8 +10,16 @@ import time
 import urllib.request
 from typing import Any
 
-from dax_eval.checker import extract_candidate, grade_item
-from dax_eval.lint import lint_dax
+from dax_eval.checker import (
+    IFERROR_RE,
+    TIME_INTEL_KEEPFILTERS_RE,
+    check_dax_safety,
+    check_schema_refs,
+    count_antipatterns,
+    extract_candidate,
+    grade_item,
+    strip_dax_comments_and_strings,
+)
 from dax_eval.prompts import build_messages
 
 DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
@@ -91,13 +99,25 @@ def run_oracle(items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _repair_message(lint_report: dict[str, Any]) -> str:
-    lines = [
-        "Your previous DAX failed local static verification. Fix every issue below and reply with ONE valid JSON object only:"
-    ]
-    for issue in lint_report.get("issues", []):
-        lines.append(f"- [{issue['severity']}] {issue['code']}: {issue['hint']}")
-    return "\n".join(lines)
+def _static_repair_issues(dax: str, schema: dict[str, Any]) -> list[str]:
+    """Return concise static-check issues for one live self-repair turn."""
+    issues: list[str] = []
+    safe_ok, safety_errors = check_dax_safety(dax)
+    if not safe_ok:
+        issues.extend(f"syntax/safety: {e}" for e in safety_errors)
+    schema_ok, missing_refs = check_schema_refs(dax, schema)
+    if not schema_ok:
+        issues.extend(f"missing schema ref: {r}" for r in missing_refs)
+    stripped = strip_dax_comments_and_strings(dax)
+    if IFERROR_RE.search(stripped):
+        issues.append("IFERROR/ISERROR is forbidden; use DIVIDE or COALESCE")
+    if TIME_INTEL_KEEPFILTERS_RE.search(stripped):
+        issues.append("Never wrap time-intelligence functions inside KEEPFILTERS")
+    ap = count_antipatterns(dax)
+    for k, v in ap.items():
+        if k != "total" and v > 0 and k != "iferror":
+            issues.append(f"anti-pattern: {k}")
+    return issues
 
 
 def run_live(
@@ -137,19 +157,20 @@ def run_live(
                 break
 
             if action == "parse_error" or not dax:
-                lint_report = {
-                    "ok": False,
-                    "issues": [{"code": "invalid_json", "severity": "error", "hint": "Return one valid JSON object."}],
-                }
+                issues = ["Return one valid JSON object with action, dax, and why."]
             else:
-                lint_report = lint_dax(dax, schema=item["schema"])
+                issues = _static_repair_issues(dax, item["schema"])
 
-            if lint_report["ok"]:
+            if not issues:
                 break
 
+            feedback = (
+                "Your previous DAX failed local verification. Fix every issue below and reply with ONE valid JSON object only:\n"
+                + "\n".join(f"- {msg}" for msg in issues)
+            )
             messages = list(messages) + [
                 {"role": "assistant", "content": raw},
-                {"role": "user", "content": _repair_message(lint_report)},
+                {"role": "user", "content": feedback},
             ]
 
         if rounds > 1:
@@ -210,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument("--self-repair", type=int, default=0, help="Max static-linter repair turns (0 = strict Pass@1)")
+    ap.add_argument("--self-repair", type=int, default=0, help="Max static-check repair turns (0 = strict Pass@1)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
