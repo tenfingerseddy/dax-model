@@ -119,7 +119,7 @@ python3 -m dax_eval.compare hard_v2_base.json hard_v2_run.json
 python3 -m dax_eval.leaderboard submit hard_v2_run.json --id my-dax-model ... --write-leaderboard
 ```
 
-Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md) and [benchmarks/hard/CALIBRATION_V2_2026-12-19.md](benchmarks/hard/CALIBRATION_V2_2026-12-19.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and live 3-model blind calibration findings (`Astra 6.3` 18/18, `Fable 5.2` 17/18, `Neon 4` 14/18 on v2).
+Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md), [benchmarks/hard/CALIBRATION_V2_2026-12-19.md](benchmarks/hard/CALIBRATION_V2_2026-12-19.md), and [benchmarks/hard/CALIBRATION_OPEN_WEIGHTS_2026-12-20.md](benchmarks/hard/CALIBRATION_OPEN_WEIGHTS_2026-12-20.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and live Microsoft Fabric calibration across both frontier APIs (`Astra 6.3`, `Fable 5.2`, `Neon 4`) and all four local open-weight models (`Qwen4-35B-A3B LoRA v3`, `Qwen3-4B Starter`, and both untrained bases).
 
 ## What the benchmark checks
 

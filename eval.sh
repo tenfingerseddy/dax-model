@@ -46,6 +46,7 @@ required_docs = [
     "benchmarks/hard/SPEC.md",
     "benchmarks/hard/CALIBRATION_2026-12-18.md",
     "benchmarks/hard/CALIBRATION_V2_2026-12-19.md",
+    "benchmarks/hard/CALIBRATION_OPEN_WEIGHTS_2026-12-20.md",
     "benchmarks/hard/canonical_schema.md",
     "benchmarks/hard/canonical_schema_v2.md",
 ]

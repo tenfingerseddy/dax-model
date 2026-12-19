@@ -20,6 +20,7 @@ from dax_eval.hard_runner import (  # noqa: E402
     FORBIDDEN_BLIND_EXPORT_KEYS,
     compare_tables,
     export_blind_prompts,
+    extract_hard_candidate_v2,
     grade_hard_item,
     resolve_schema_path,
     run_hard_live,
@@ -620,3 +621,25 @@ def test_leaderboard_submit_merge_preserves_multi_suite_scores(tmp_path: Path) -
     assert e2["scores"]["dax_bench_100_pass_at_1"] == 84.0
     assert e2["scores"]["dax_bench_hard_v2_passed"] == 15
     assert e2["scores"]["dax_bench_hard_v1_passed"] == 20
+
+
+def test_extract_hard_candidate_normalizes_bracketed_measure_keys() -> None:
+    raw = json.dumps(
+        {
+            "action": "patch_measures",
+            "dax": None,
+            "measures": {
+                "[Net Sales]": "SUM('Sales'[Quantity])",
+                "'Sales'[Gross Margin]": "SUM('Sales'[UnitPrice])",
+                "Order Count": "DISTINCTCOUNT('Sales'[SalesOrderKey])",
+            },
+            "why": "normalized keys",
+        }
+    )
+    act, dax, measures, funcs, why = extract_hard_candidate_v2(raw)
+    assert act == "patch_measures" and dax is None and funcs is None and why == "normalized keys"
+    assert measures == {
+        "Net Sales": "SUM('Sales'[Quantity])",
+        "Gross Margin": "SUM('Sales'[UnitPrice])",
+        "Order Count": "DISTINCTCOUNT('Sales'[SalesOrderKey])",
+    }

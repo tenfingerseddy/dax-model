@@ -104,6 +104,16 @@ def wilson_ci_95(passed: int, total: int) -> tuple[float, float]:
     return round(lo, 1), round(hi, 1)
 
 
+_MEAS_KEY_RE = re.compile(r"^(?:'[^']+'|[A-Za-z_][A-Za-z0-9_ ]*)?\[([^\[\]]+)\]$")
+
+
+def _normalize_measure_key(key: str) -> str:
+    """Normalize '[Net Sales]' or \"'Sales'[Net Sales]\" keys in patch_measures JSON to 'Net Sales'."""
+    s = str(key).strip()
+    m = _MEAS_KEY_RE.match(s)
+    return m.group(1).strip() if m else s
+
+
 def extract_hard_candidate(raw_text: str) -> tuple[str, str | None, dict[str, str] | None, str]:
     """Parse model output into (action, dax_or_none, measures_dict_or_none, why)."""
     action, dax, measures, _funcs, why = extract_hard_candidate_v2(raw_text)
@@ -146,7 +156,11 @@ def extract_hard_candidate_v2(
     raw_measures = chosen.get("measures")
     measures: dict[str, str] | None = None
     if isinstance(raw_measures, dict):
-        measures = {str(k).strip(): strip_measure_header(str(v)) for k, v in raw_measures.items() if v is not None}
+        measures = {
+            _normalize_measure_key(k): strip_measure_header(str(v))
+            for k, v in raw_measures.items()
+            if v is not None
+        }
 
     raw_funcs = chosen.get("functions")
     functions: dict[str, str] | None = None
@@ -155,7 +169,11 @@ def extract_hard_candidate_v2(
 
     dax_raw = chosen.get("dax")
     if isinstance(dax_raw, dict) and measures is None:
-        measures = {str(k).strip(): strip_measure_header(str(v)) for k, v in dax_raw.items() if v is not None}
+        measures = {
+            _normalize_measure_key(k): strip_measure_header(str(v))
+            for k, v in dax_raw.items()
+            if v is not None
+        }
         dax = None
     elif dax_raw is not None:
         dax_str = str(dax_raw).strip()
@@ -1379,7 +1397,11 @@ def main(argv: list[str] | None = None) -> int:
                 action = str(raw.get("action") or "")
                 dax = raw.get("dax")
                 if isinstance(raw.get("measures"), dict):
-                    measures = {str(k): str(v) for k, v in raw["measures"].items() if v is not None}
+                    measures = {
+                        _normalize_measure_key(k): str(v)
+                        for k, v in raw["measures"].items()
+                        if v is not None
+                    }
                 if isinstance(raw.get("functions"), dict):
                     functions = {str(k): str(v) for k, v in raw["functions"].items() if v is not None}
             elif isinstance(raw, str):

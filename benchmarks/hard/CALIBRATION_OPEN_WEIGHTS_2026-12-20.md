@@ -1,0 +1,28 @@
+# Open-Weight Live Fabric Calibration Report (2026-12-20)
+
+This report records blind Pass@1 scores for all four open-weight reference models (`Qwen4-35B-A3B LoRA v3`, `Qwen3-4B Starter`, and both untrained bases) on `DAX-Bench Hard v1` (24 tasks) and `DAX-Bench Hard v2` (18 tasks, 100 measures + 6 UDFs + 3 Calculation Groups + 50,000 rows).
+
+## Evaluation setup
+
+- **Inference:** `llama-server` (`llama.cpp b13523`, CUDA 12.8) on a single NVIDIA L4 24 GB GPU (`-c 16384 -ngl 99 -fa on -ctk q8_0 -ctv q8_0`, `temperature = 0.0`, `max_tokens = 4096`).
+- **Prompt packs:** Exported with `dax-hard-eval --mode export-prompts` (strictly blind, zero gold code, zero query slices, zero hints, zero repair turns).
+- **Grading:** Live Microsoft Fabric Analysis Services (`dax-bench-hard` for v1, `dax-bench-hard-v2` `compatibilityLevel: 1702` for v2) plus `tenfingerseddy/dax-parser` Gate 1 and Gate 3 checks.
+
+## Full scoreboard (frontier API vs open weights)
+
+| Model | Hard v2 (18) | Hard v1 (24) | v1 Gate 1 Syntax | v2 Gate 1 Syntax | v1 False Fix / Answer | Cutoffs (42) | L4 Latency (v1) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Codex Astra 6.3 (API)** | **18/18 (100.0%)** | **24/24 (100.0%)** | `100.0%` | `100.0%` | `0% / 0%` | `0/42` | API |
+| **Claude Fable 5.2 (API)** | **17/18 (94.4%)** | **24/24 (100.0%)** | `100.0%` | `100.0%` | `0% / 0%` | `0/42` | API |
+| **Gemini 4 Neon (API)** | **14/18 (77.8%)** | **16/18 (88.9%)** | `100.0%` | `100.0%` | `0% / 0%` | `0/42` | API |
+| **dax-model Qwen4-35B-A3B LoRA v3** | **1/18 (5.6%)** | **4/24 (16.7%)** | `95.8%` | `61.1%` | `0% / 100%` | `1/42` | 11.1 s (51.2 tok/s) |
+| **Qwen4-35B-A3B (untrained base)** | **2/18 (11.1%)** | **5/24 (20.8%)** | `25.0%` | `16.7%` | `50% / 0%` | `34/42` | 74.7 s (54.5 tok/s) |
+| **dax-model Qwen3-4B Starter** | **0/18 (0.0%)** | **0/24 (0.0%)** | `50.0%` | `38.9%` | `100% / 100%` | `9/42` | 3.5 s (69.5 tok/s) |
+| **Qwen3-4B (untrained base)** | **0/18 (0.0%)** | **0/24 (0.0%)** | `25.0%` | `16.7%` | `100% / 100%` | `28/42` | 64.0 s (64.3 tok/s) |
+
+## Honest findings and v4 training lessons
+
+1. **Zero saturation for open-weight models:** Every open-weight model tested (4B dense and 35B-A3B MoE, trained and untrained) scores between `0%` and `21%` on live-engine `DAX-Bench Hard v1/v2`. The benchmark gives the community real, honest headroom.
+2. **What LoRA v3 fixed decisively:** Compared to the untrained `Qwen4-35B-A3B` base, our `77 MiB` LoRA v3 cut thinking cutoffs from `34/42` down to `1/42`, jumped `dax-parser` Gate 1 syntax from `25.0% -> 95.8%` on v1 and `16.7% -> 61.1%` on v2, jumped Gate 3 anti-pattern quality from `25.0% -> 100.0%`, cut false fixes on restraint tasks (`50% -> 0%`), and ran `6.7x` faster (`74.7s -> 11.1s` median on L4).
+3. **What LoRA v3 traded away on Hard:** Because v3 was trained on single-measure L1/L2 tasks with tight token discipline, it compressed reasoning too tightly (~450 tokens) and over-answered impossible-grain abstention tasks (`0% -> 100%` false answer rate). The untrained 35B base got `5/24` on v1 and `2/18` on v2 strictly on the few prompts where it finished before the 4,096-token cutoff (including `3/3` abstention tasks).
+4. **Clear blueprint for LoRA v4:** Next-generation open DAX training should mix live-Fabric-verified Hard trajectories (expanded tables, `ALLSELECTED` shadow contexts, Unknown Member handling, SCD2 FX, `WINDOW`/`RANK`, multi-measure `patch_measures`, and `DEFINE FUNCTION` UDFs) with explicit abstention tasks and adaptive thinking length.
