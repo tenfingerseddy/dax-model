@@ -5,7 +5,7 @@ A community-driven open DAX model resource: Apache-2.0 local models, a reproduci
 Reference model weights are clean-room Apache-2.0 artifacts built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
 
 - **[LEADERBOARD.md](LEADERBOARD.md):** Open DAX model directory and scores grouped by size class (`<= 4B`, `4B-16B`, `16B+`, and API baselines).
-- **[DAX-Bench Hard (v1.0)](benchmarks/hard/SPEC.md):** Live Tabular / Microsoft Fabric engine-executed 24-task adversarial suite (`80` query slices, self-contained open TMDL model, 3-gate `dax-parser` + VertiPaq grading, calibrated across Astra 6.3, Fable 5.2, and Neon 4).
+- **[DAX-Bench Hard (v1 + v2)](benchmarks/hard/SPEC.md):** Live Tabular / Microsoft Fabric engine-executed suites: **v2** (`18` tasks on a 50,000-row, 100-measure, 6-UDF, 3-Calculation-Group `compatibilityLevel: 1702` enterprise TMDL model covering multi-measure/UDF blast-radius debugging, 50K-row VertiPaq speed optimization, and full `DEFINE FUNCTION` + `EVALUATE` queries) plus **v1** (`24` single-measure adversarial tasks across `80` slices), calibrated blind across Astra 6.3, Fable 5.2, and Neon 4.
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** Benchmark any local or fine-tuned DAX model and submit it to the leaderboard in 3 steps.
 - **[tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser):** Sibling MIT .NET DAX parser used to verify all 120 gold and baseline formulas in `dax_bench_100` plus all 24 `DAX-Bench Hard` tasks with zero syntax diagnostics.
 
@@ -86,32 +86,37 @@ python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name 
 
 Every gold and baseline expression in `benchmarks/dax_bench_100.json` (120/120 formulas) parses with zero diagnostics in sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
 
-## Run DAX-Bench Hard (Live Tabular / Fabric Engine Suite)
+## Run DAX-Bench Hard v1 and v2 (Live Tabular / Fabric Engine Suites)
 
-`benchmarks/hard/` contains a self-contained open synthetic TMDL semantic model (`build_model.py`, pure inline DAX `DATATABLE` partitions with zero external data sources) and 24 engine-executed adversarial tasks (`80` query slices across expanded tables, `ALLSELECTED` shadow contexts, Auto-Exist, Calculation Group precedence/bypass, VertiPaq Unknown/Blank rows, M2M weighted allocation, SCD Type 2 multi-currency, semi-additive stockouts, trailing order windows, restraint, and abstention).
+`benchmarks/hard/` ships two self-contained, zero-credential open synthetic TMDL semantic models and live Fabric execution suites:
+
+- **DAX-Bench Hard v2 (`benchmarks/hard/dax_bench_hard_v2.json` + `model_v2/`):** 50,000-row `compatibilityLevel: 1702` enterprise model with **100 interdependent measures** across 6 layers, **6 model-level DAX UDFs** (`functions.tmdl`), and **3 Calculation Groups** (`Time Calc`, `Channel View`, `Display Scale`). Covers 18 tasks across multi-measure/UDF blast-radius repo patching (`patch_measures`), 50,000-row VertiPaq performance optimization (`optimize_perf`), full `DEFINE FUNCTION` + `EVALUATE` queries (`author_query`), restraint (`keep_baseline`), and abstention (`abstain_missing_schema`).
+- **DAX-Bench Hard v1 (`benchmarks/hard/dax_bench_hard_v1.json` + `model/`):** 24 single-measure adversarial tasks across 80 query slices (expanded tables, `ALLSELECTED` shadow contexts, Auto-Exist, Calculation Groups, Unknown/Blank rows, M2M bridge, SCD2 FX, semi-additive stockouts, restraint, and abstention).
 
 ```bash
-# 1. Build (or mutate with --seed N) the self-contained TMDL model
-python3 benchmarks/hard/build_model.py --out benchmarks/hard/model --seed 0
+# 1. Build (or mutate with --seed N) the 50,000-row 100-measure + 6-UDF v2 TMDL model
+python3 benchmarks/hard/build_model_v2.py --out benchmarks/hard/model_v2 --seed 0
 
 # 2. Import and refresh in your Microsoft Fabric workspace (or open in Power BI Desktop)
-fab import "<YourWorkspace>.Workspace/dax-bench-hard.SemanticModel" -i benchmarks/hard/model -f
+fab import "<YourWorkspace>.Workspace/dax-bench-hard-v2.SemanticModel" -i benchmarks/hard/model_v2 -f
 
 # 3. Run any live OpenAI-compatible model directly through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3
 python3 -m dax_eval.hard_runner \
+  --suite benchmarks/hard/dax_bench_hard_v2.json \
+  --schema benchmarks/hard/canonical_schema_v2.md \
   --mode live \
   --base-url http://127.0.0.1:8080 \
   --model dax-model \
   --workspace-id <WORKSPACE_ID> \
   --dataset-id <DATASET_ID> \
   --syntax-checker-server "dax-parse-jsonl" \
-  --out hard_run.json
+  --out hard_v2_run.json
 
-# 4. Submit your live DAX-Bench Hard result directly to LEADERBOARD.md
-python3 -m dax_eval.leaderboard submit hard_run.json --id my-dax-model ... --write-leaderboard
+# 4. Submit your live DAX-Bench Hard v2 result directly to LEADERBOARD.md
+python3 -m dax_eval.leaderboard submit hard_v2_run.json --id my-dax-model ... --write-leaderboard
 ```
 
-Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and the December 2026 3-model blind calibration findings (`Astra 6.3`, `Fable 5.2`, `Neon 4`).
+Read [benchmarks/hard/SPEC.md](benchmarks/hard/SPEC.md) and [benchmarks/hard/CALIBRATION_V2_2026-12-19.md](benchmarks/hard/CALIBRATION_V2_2026-12-19.md) for the full 3-gate architecture, 7-check fairness rubric, parametric anti-contamination rules, and live 3-model blind calibration findings (`Astra 6.3` 18/18, `Fable 5.2` 17/18, `Neon 4` 14/18 on v2).
 
 ## What the benchmark checks
 

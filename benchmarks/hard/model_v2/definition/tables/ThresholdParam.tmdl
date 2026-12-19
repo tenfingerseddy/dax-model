@@ -1,0 +1,19 @@
+table 'ThresholdParam'
+
+	column 'ThresholdValue'
+		dataType: double
+		sourceColumn: [ThresholdValue]
+
+	partition 'ThresholdParam' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "ThresholdValue", DOUBLE,
+			    {
+			        { 0.05 },
+			        { 0.10 },
+			        { 0.15 },
+			        { 0.20 },
+			        { 0.25 }
+			    }
+			)

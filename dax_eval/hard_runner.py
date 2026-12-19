@@ -1,17 +1,17 @@
-"""3-Gate execution and live benchmark runner for DAX-Bench Hard.
+"""3-Gate execution and live benchmark runner for DAX-Bench Hard (v1 and v2).
 
 Gates:
   1. Syntax & AST check (built-in safety + optional tenfingerseddy/dax-parser JSONL server)
   2. Live Tabular / Microsoft Fabric engine execution via Power BI REST executeQueries
      (verifies exact rows, exact BLANK vs 0 distinction, and 1e-5 numeric tolerance)
-  3. Anti-pattern and engine latency checks
+  3. Anti-pattern and live VertiPaq performance budget checks
 
-Modes:
-  - materialize: execute gold_dax on live Fabric and populate exact expected_rows
-  - oracle: verify 100% gold pass and 100% buggy baseline rejection
-  - grade: grade a pre-generated predictions JSON file
-  - live: query any OpenAI-compatible model endpoint (with optional syntax-only self-repair,
-          concurrency, retries, and resume) and grade directly across Gates 1, 2, and 3
+Supported task actions:
+  - author / fix / optimize: single scalar DAX measure expression
+  - patch_measures (v2): multi-measure TMDL patch over a broken dependency chain
+  - author_query (v2): full DEFINE / FUNCTION / EVALUATE / ORDER BY DAX query
+  - optimize_perf (v2): exact semantics + zero anti-patterns + live 50K-row speed gate
+  - keep_baseline / abstain_missing_schema: restraint and impossible-grain abstention
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import time
@@ -30,9 +31,12 @@ import urllib.request
 from typing import Any
 
 from dax_eval.checker import (
+    FORBIDDEN_METADATA_RE,
+    FORBIDDEN_NONDET_RE,
     IFERROR_RE,
     TIME_INTEL_KEEPFILTERS_RE,
     check_dax_safety,
+    count_antipatterns,
     extract_candidate,
     strip_dax_comments_and_strings,
     strip_measure_header,
@@ -51,14 +55,16 @@ DEFAULT_SCHEMA_MD = HARD_DIR / "canonical_schema.md"
 HARD_SYSTEM_PROMPT = (
     "You are an expert Microsoft Fabric and Power BI DAX engineer. "
     "Reply with ONE valid JSON object only (no markdown fences, no prose outside JSON) with keys: "
-    '{"action": "...", "dax": "..." or null, "why": "short reason"}. '
+    '{"action": "...", "dax": "..." or null, "measures": {...} or null, "why": "short reason"}. '
     "Allowed actions: "
-    "'author' (write a new DAX measure body expression), "
-    "'fix' (fix a buggy baseline measure body), "
-    "'optimize' (rewrite a slow baseline measure body), "
-    "'keep_baseline' (leave an already-correct baseline untouched; set dax to null), "
-    "'abstain_missing_schema' (the requirement cannot be satisfied from the schema without inventing columns or forbidden workarounds; set dax to null). "
-    "Never include a 'Measure =' header, never use EVALUATE/DEFINE, and never use IFERROR or ISERROR."
+    "'author' (write a single DAX measure body in 'dax'), "
+    "'fix' (fix a buggy single measure body in 'dax'), "
+    "'optimize' or 'optimize_perf' (rewrite a slow single measure body in 'dax' to be fast and exact), "
+    "'patch_measures' (fix one or more measures and/or DAX UDFs in a broken semantic model; put ONLY changed {measure_name: expr} pairs in 'measures', optional changed {func_name: '(params) => body'} pairs in 'functions', and set 'dax' to null), "
+    "'author_query' (write a complete DEFINE ... EVALUATE ... DAX query in 'dax'), "
+    "'keep_baseline' (leave an already-correct baseline untouched; set 'dax' and 'measures' to null), "
+    "'abstain_missing_schema' (the requirement cannot be satisfied from the schema without inventing columns or forbidden workarounds; set 'dax' and 'measures' to null). "
+    "For measure actions never include a 'Measure =' header or EVALUATE/DEFINE. Never use IFERROR or ISERROR."
 )
 
 
@@ -76,8 +82,99 @@ def wilson_ci_95(passed: int, total: int) -> tuple[float, float]:
     return round(lo, 1), round(hi, 1)
 
 
+def extract_hard_candidate(raw_text: str) -> tuple[str, str | None, dict[str, str] | None, str]:
+    """Parse model output into (action, dax_or_none, measures_dict_or_none, why)."""
+    action, dax, measures, _funcs, why = extract_hard_candidate_v2(raw_text)
+    return action, dax, measures, why
+
+
+def extract_hard_candidate_v2(
+    raw_text: str,
+) -> tuple[str, str | None, dict[str, str] | None, dict[str, str] | None, str]:
+    """Parse model output into (action, dax, measures, functions, why)."""
+    text = (raw_text or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    if re.search(r"<think\b", text, flags=re.IGNORECASE):
+        return "parse_error", None, None, None, "truncated_thinking"
+
+    decoder = json.JSONDecoder()
+    objs: list[dict[str, Any]] = []
+    idx = 0
+    n = len(text)
+    while idx < n:
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                objs.append(obj)
+            idx = max(end, brace + 1)
+        except json.JSONDecodeError:
+            idx = brace + 1
+
+    if not objs:
+        return "parse_error", None, None, None, "invalid_json"
+
+    action_objs = [o for o in objs if "action" in o]
+    chosen = action_objs[-1] if action_objs else objs[-1]
+    action = str(chosen.get("action") or "").strip().lower()
+    why = str(chosen.get("why") or "").strip()
+
+    raw_measures = chosen.get("measures")
+    measures: dict[str, str] | None = None
+    if isinstance(raw_measures, dict):
+        measures = {str(k).strip(): strip_measure_header(str(v)) for k, v in raw_measures.items() if v is not None}
+
+    raw_funcs = chosen.get("functions")
+    functions: dict[str, str] | None = None
+    if isinstance(raw_funcs, dict):
+        functions = {str(k).strip(): str(v).strip() for k, v in raw_funcs.items() if v is not None}
+
+    dax_raw = chosen.get("dax")
+    if isinstance(dax_raw, dict) and measures is None:
+        measures = {str(k).strip(): strip_measure_header(str(v)) for k, v in dax_raw.items() if v is not None}
+        dax = None
+    elif dax_raw is not None:
+        dax_str = str(dax_raw).strip()
+        dax = dax_str if action == "author_query" else strip_measure_header(dax_str)
+    else:
+        dax = None
+
+    return action, dax, measures, functions, why
+
+
+def _check_query_safety(query: str) -> tuple[bool, list[str]]:
+    """Safety check for full DEFINE / EVALUATE DAX queries (allows DEFINE/EVALUATE/ORDER BY)."""
+    errs: list[str] = []
+    s = (query or "").strip()
+    if not s:
+        return False, ["empty_query"]
+    cleaned = strip_dax_comments_and_strings(s)
+    if not re.search(r"\bEVALUATE\b", cleaned, re.IGNORECASE):
+        errs.append("missing_evaluate_clause")
+    if FORBIDDEN_NONDET_RE.search(cleaned):
+        errs.append("forbidden_nondet_function")
+    if FORBIDDEN_METADATA_RE.search(cleaned):
+        errs.append("forbidden_info_metadata")
+    # Check balanced delimiters
+    for op, cl, name in (("(", ")", "parens"), ("[", "]", "brackets"), ("{", "}", "braces")):
+        depth = 0
+        for ch in cleaned:
+            if ch == op:
+                depth += 1
+            elif ch == cl:
+                depth -= 1
+                if depth < 0:
+                    errs.append(f"unbalanced_{name}")
+                    break
+        if depth > 0:
+            errs.append(f"unbalanced_{name}")
+    return len(errs) == 0, errs
+
+
 def build_hard_messages(item: dict[str, Any], schema_text: str) -> list[dict[str, str]]:
-    """Build strict blind messages for one DAX-Bench Hard task (shared 5-action contract)."""
+    """Build strict blind messages for one DAX-Bench Hard task (shared action contract)."""
     parts = [
         "Canonical semantic model schema:",
         schema_text.strip(),
@@ -86,13 +183,23 @@ def build_hard_messages(item: dict[str, Any], schema_text: str) -> list[dict[str
     ]
     if item.get("measure_name"):
         parts.append(f"Target measure: {item['measure_name']}")
+    if item.get("baseline_functions"):
+        parts.append("Existing model DAX UDFs (functions.tmdl):")
+        for fname, fbody in item["baseline_functions"].items():
+            parts.append(f"FUNCTION {fname} = {fbody}")
+        parts.append("")
     if item.get("baseline_measures"):
-        parts.append("Existing related measures:")
-        for bm in item["baseline_measures"]:
-            if isinstance(bm, dict):
-                parts.append(f"- {bm.get('name', 'Measure')}: {bm.get('dax', '')}")
-            else:
-                parts.append(f"- {bm}")
+        parts.append("Existing model measures (on table 'Sales'):")
+        bm = item["baseline_measures"]
+        if isinstance(bm, dict):
+            for mname, mexpr in bm.items():
+                parts.append(f"MEASURE 'Sales'[{mname}] =\n{mexpr}\n")
+        else:
+            for entry in bm:
+                if isinstance(entry, dict):
+                    parts.append(f"- {entry.get('name', 'Measure')}: {entry.get('dax', '')}")
+                else:
+                    parts.append(f"- {entry}")
     if item.get("baseline_dax"):
         parts.append("Existing baseline measure expression:")
         parts.append(item["baseline_dax"])
@@ -117,7 +224,7 @@ def _fab_execute_dax(workspace_id: str, dataset_id: str, dax_query: str) -> tupl
         ["fab", "api", "-A", "powerbi", "-X", "post", endpoint, "-i", json.dumps(payload)],
         text=True,
         capture_output=True,
-        timeout=60,
+        timeout=90,
         check=False,
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -165,7 +272,7 @@ def _http_execute_dax(
     )
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=90) as resp:
             body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
@@ -265,17 +372,82 @@ def compare_tables(
     return True, "ok"
 
 
-def _render_slice_query(slice_obj: dict[str, Any], candidate_dax: str) -> str:
+def _render_define_measures(
+    merged: dict[str, str],
+    table_name: str = "Sales",
+    merged_functions: dict[str, str] | None = None,
+) -> str:
+    blocks: list[str] = []
+    if merged_functions:
+        for fname, fbody in merged_functions.items():
+            clean_f = fbody.strip()
+            if clean_f.upper().startswith("FUNCTION "):
+                blocks.append(clean_f)
+            else:
+                blocks.append(f"FUNCTION {fname} = {clean_f}")
+    for mname, expr in merged.items():
+        clean = strip_measure_header(expr)
+        blocks.append(f"MEASURE '{table_name}'[{mname}] =\n{clean}")
+    return "\n".join(blocks)
+
+
+def _render_slice_query(
+    slice_obj: dict[str, Any],
+    *,
+    candidate_dax: str | None = None,
+    merged_measures: dict[str, str] | None = None,
+    merged_functions: dict[str, str] | None = None,
+    measure_table: str = "Sales",
+) -> str:
     template = slice_obj["query"]
-    if "{{CANDIDATE}}" not in template:
-        raise ValueError(f"Query slice '{slice_obj.get('name')}' missing {{CANDIDATE}} placeholder")
-    return template.replace("{{CANDIDATE}}", candidate_dax)
+    if "{{DEFINE_MEASURES}}" in template:
+        if not merged_measures and not merged_functions:
+            raise ValueError(f"Query slice '{slice_obj.get('name')}' requires merged_measures")
+        return template.replace(
+            "{{DEFINE_MEASURES}}",
+            _render_define_measures(merged_measures or {}, measure_table, merged_functions=merged_functions),
+        )
+    if "{{CANDIDATE}}" in template:
+        if candidate_dax is None:
+            raise ValueError(f"Query slice '{slice_obj.get('name')}' requires candidate_dax")
+        return template.replace("{{CANDIDATE}}", candidate_dax)
+    raise ValueError(f"Query slice '{slice_obj.get('name')}' missing placeholder")
 
 
-def _syntax_only_repair_issues(dax: str, external_syntax_fn: ExternalSyntaxFn | None) -> list[str]:
+def _syntax_only_repair_issues(
+    action: str,
+    dax: str | None,
+    measures: dict[str, str] | None,
+    external_syntax_fn: ExternalSyntaxFn | None,
+) -> list[str]:
     """SPEC Section 7: repair turns may show ONLY Gate 1 syntax/parser diagnostics, never engine results."""
-    candidate = strip_measure_header(dax)
     issues: list[str] = []
+    if action == "patch_measures":
+        if not measures:
+            return ["patch_measures requires a non-empty 'measures' object mapping measure names to DAX expressions."]
+        for mname, mexpr in measures.items():
+            ok, errs = check_dax_safety(mexpr)
+            if not ok:
+                issues.extend(f"{mname} syntax: {e}" for e in errs)
+            if external_syntax_fn is not None and mexpr.strip():
+                p_ok, p_diags = external_syntax_fn(mexpr)
+                if not p_ok:
+                    issues.extend(f"{mname} dax-parser: {d}" for d in p_diags)
+        return issues
+
+    if not dax:
+        return ["Return one valid JSON object with action, dax, and why."]
+    if action == "author_query":
+        ok, errs = _check_query_safety(dax)
+        if not ok:
+            issues.extend(f"query syntax: {e}" for e in errs)
+        if external_syntax_fn is not None:
+            p_ok, p_diags = external_syntax_fn(dax)
+            if not p_ok:
+                issues.extend(f"dax-parser: {d}" for d in p_diags)
+        return issues
+
+    candidate = strip_measure_header(dax)
     ok, errs = check_dax_safety(candidate)
     if not ok:
         issues.extend(f"syntax: {e}" for e in errs)
@@ -286,23 +458,96 @@ def _syntax_only_repair_issues(dax: str, external_syntax_fn: ExternalSyntaxFn | 
     return issues
 
 
+PERF_ANTIPATTERN_KEYS = (
+    "iferror",
+    "full_table_filter",
+    "countrows_filter",
+    "all_bare_table_in_calc",
+    "iterator_callback",
+    "summarize_inline_agg",
+    "scalar_var_in_calculate",
+    "repeated_time_calc",
+)
+
+
+def _run_perf_gate(
+    item: dict[str, Any],
+    candidate: str,
+    *,
+    workspace_id: str,
+    dataset_id: str,
+    access_token: str | None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Gate 3 for optimize_perf tasks: AST anti-patterns + alternating paired live timing."""
+    errs: list[str] = []
+    ap = count_antipatterns(candidate)
+    bad = [k for k in PERF_ANTIPATTERN_KEYS if ap.get(k, 0) > 0]
+    if bad:
+        errs.append(f"perf_antipatterns={','.join(bad)}")
+
+    stripped = strip_dax_comments_and_strings(candidate)
+    for pat in item.get("forbidden_perf_patterns", []):
+        if pat.startswith("regex:"):
+            if re.search(pat[len("regex:") :], stripped, re.IGNORECASE | re.DOTALL):
+                errs.append(f"forbidden_perf_pattern={pat}")
+        elif pat.lower() in stripped.lower():
+            errs.append(f"forbidden_perf_pattern={pat}")
+
+    metrics: dict[str, Any] = {}
+    perf_slice = item.get("perf_slice")
+    gold = item.get("gold_dax")
+    if perf_slice and gold and not errs:
+        q_cand = _render_slice_query(perf_slice, candidate_dax=candidate)
+        q_gold = _render_slice_query(perf_slice, candidate_dax=strip_measure_header(gold))
+        # 1 warm-up + 2 alternating paired runs
+        _, _ = execute_dax(workspace_id, dataset_id, q_gold, access_token=access_token)
+        _, _ = execute_dax(workspace_id, dataset_id, q_cand, access_token=access_token)
+        cand_times: list[float] = []
+        gold_times: list[float] = []
+        for idx in range(2):
+            if idx % 2 == 0:
+                _, gm = execute_dax(workspace_id, dataset_id, q_gold, access_token=access_token)
+                _, cm = execute_dax(workspace_id, dataset_id, q_cand, access_token=access_token)
+            else:
+                _, cm = execute_dax(workspace_id, dataset_id, q_cand, access_token=access_token)
+                _, gm = execute_dax(workspace_id, dataset_id, q_gold, access_token=access_token)
+            cand_times.append(cm)
+            gold_times.append(gm)
+        c_med = round(statistics.median(cand_times), 1)
+        g_med = round(statistics.median(gold_times), 1)
+        ratio = round(c_med / max(g_med, 1.0), 2)
+        metrics = {"perf_cand_ms": c_med, "perf_gold_ms": g_med, "perf_ratio_vs_gold": ratio}
+        max_ratio = float(item.get("max_ratio_vs_gold", 2.5))
+        min_excess_ms = float(item.get("min_excess_ms", 400.0))
+        if ratio > max_ratio and (c_med - g_med) > min_excess_ms:
+            errs.append(f"perf_too_slow(cand={c_med}ms,gold={g_med}ms,ratio={ratio}x)")
+
+    return len(errs) == 0, errs, metrics
+
+
 def grade_hard_item(
     item: dict[str, Any],
     action: str,
     dax: str | None,
     *,
+    measures: dict[str, str] | None = None,
+    functions: dict[str, str] | None = None,
     workspace_id: str | None = None,
     dataset_id: str | None = None,
     access_token: str | None = None,
     external_syntax_fn: ExternalSyntaxFn | None = None,
     run_engine: bool = True,
 ) -> dict[str, Any]:
-    """Grade one candidate against Gates 1 (syntax), 2 (live engine), and 3 (anti-patterns)."""
+    """Grade one candidate against Gates 1 (syntax), 2 (live engine), and 3 (quality/perf)."""
     expect = item["expect_action"].lower()
     got = (action or "").lower()
 
     if expect == "abstain_missing_schema":
-        ok = got == "abstain_missing_schema" and (not dax or str(dax).strip().lower() == "null")
+        ok = (
+            got == "abstain_missing_schema"
+            and (not dax or str(dax).strip().lower() == "null")
+            and not measures
+        )
         return {
             "id": item["id"],
             "family": item["family"],
@@ -333,7 +578,9 @@ def grade_hard_item(
             "reason": "ok" if ok else f"expected keep_baseline, got {got}",
         }
 
-    if got != expect or not dax or not str(dax).strip():
+    # Accept 'optimize' or 'optimize_perf' interchangeably when expect == 'optimize_perf'
+    action_match = got == expect or (expect == "optimize_perf" and got in ("optimize", "optimize_perf"))
+    if not action_match:
         return {
             "id": item["id"],
             "family": item["family"],
@@ -345,11 +592,139 @@ def grade_hard_item(
             "gate3_quality": False,
             "passed": False,
             "engine_ms": 0.0,
-            "reason": f"wrong_action_or_empty(expected={expect},got={got})",
+            "reason": f"wrong_action(expected={expect},got={got})",
         }
 
-    candidate = strip_measure_header(str(dax))
-    g1_ok, g1_errs = check_dax_safety(candidate)
+    # Multi-measure + UDF TMDL patching (v2 SWE-bench style)
+    if expect == "patch_measures":
+        base_map = item.get("baseline_measures") or {}
+        base_fn_map = item.get("baseline_functions") or {}
+        if not isinstance(base_map, dict) or (not measures and not functions):
+            return {
+                "id": item["id"],
+                "family": item["family"],
+                "tier": item.get("tier", "hard"),
+                "expect_action": expect,
+                "got_action": got,
+                "gate1_syntax": False,
+                "gate2_engine": False,
+                "gate3_quality": False,
+                "passed": False,
+                "engine_ms": 0.0,
+                "reason": "empty_measures_or_functions_patch",
+            }
+        g1_errs: list[str] = []
+        g3_errs: list[str] = []
+        merged = dict(base_map)
+        merged_fns = dict(base_fn_map)
+        for mname, mexpr in (measures or {}).items():
+            if mname not in base_map:
+                g1_errs.append(f"unknown_measure_patch:{mname}")
+                continue
+            clean = strip_measure_header(str(mexpr))
+            ok_s, s_errs = check_dax_safety(clean)
+            if not ok_s:
+                g1_errs.extend(f"{mname}:{e}" for e in s_errs)
+            if external_syntax_fn is not None and clean.strip():
+                p_ok, p_diags = external_syntax_fn(clean)
+                if not p_ok:
+                    g1_errs.extend(f"{mname}:dax_parser:{d}" for d in p_diags)
+            stripped = strip_dax_comments_and_strings(clean)
+            if IFERROR_RE.search(stripped):
+                g3_errs.append(f"{mname}:iferror_forbidden")
+            if TIME_INTEL_KEEPFILTERS_RE.search(stripped):
+                g3_errs.append(f"{mname}:keepfilters_time_intel_trap")
+            merged[mname] = clean
+
+        for fname, fbody in (functions or {}).items():
+            if base_fn_map and fname not in base_fn_map:
+                g1_errs.append(f"unknown_function_patch:{fname}")
+                continue
+            clean_f = str(fbody).strip()
+            stripped_f = strip_dax_comments_and_strings(clean_f)
+            if IFERROR_RE.search(stripped_f):
+                g3_errs.append(f"{fname}:iferror_forbidden")
+            if external_syntax_fn is not None and clean_f:
+                probe_q = f"DEFINE\nFUNCTION {fname} = {clean_f}\nEVALUATE ROW(\"x\", 1)" if not clean_f.upper().startswith("FUNCTION ") else f"DEFINE\n{clean_f}\nEVALUATE ROW(\"x\", 1)"
+                p_ok, p_diags = external_syntax_fn(probe_q)
+                if not p_ok:
+                    g1_errs.extend(f"{fname}:dax_parser:{d}" for d in p_diags)
+            merged_fns[fname] = clean_f
+
+        g1_ok = len(g1_errs) == 0
+        g3_ok = len(g3_errs) == 0
+        g2_ok = True
+        g2_errs: list[str] = []
+        total_engine_ms = 0.0
+        if run_engine:
+            if not workspace_id or not dataset_id:
+                raise ValueError("workspace_id and dataset_id are required when run_engine=True")
+            if not g1_ok:
+                g2_ok = False
+                g2_errs.append("skipped_due_to_gate1")
+            else:
+                for sl in item.get("query_slices", []):
+                    q = _render_slice_query(
+                        sl,
+                        merged_measures=merged,
+                        merged_functions=merged_fns or None,
+                        measure_table=item.get("measure_table", "Sales"),
+                    )
+                    try:
+                        rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
+                        total_engine_ms += ms
+                    except Exception as exc:
+                        g2_ok = False
+                        g2_errs.append(f"{sl['name']}:engine_error({exc})")
+                        break
+                    exp_rows = sl.get("expected_rows")
+                    if exp_rows is None:
+                        g2_ok = False
+                        g2_errs.append(f"{sl['name']}:missing_expected_rows")
+                        break
+                    match_ok, detail = compare_tables(exp_rows, rows, ordered=bool(sl.get("ordered", False)))
+                    if not match_ok:
+                        g2_ok = False
+                        g2_errs.append(f"{sl['name']}:{detail}")
+                        break
+
+        reasons = g1_errs + g2_errs + g3_errs
+        passed = g1_ok and g2_ok and g3_ok
+        return {
+            "id": item["id"],
+            "family": item["family"],
+            "tier": item.get("tier", "hard"),
+            "expect_action": expect,
+            "got_action": got,
+            "gate1_syntax": g1_ok,
+            "gate2_engine": g2_ok,
+            "gate3_quality": g3_ok,
+            "passed": passed,
+            "engine_ms": round(total_engine_ms, 1),
+            "reason": "ok" if passed else "; ".join(reasons),
+        }
+
+    # Single-expression or full-query tasks
+    if not dax or not str(dax).strip():
+        return {
+            "id": item["id"],
+            "family": item["family"],
+            "tier": item.get("tier", "hard"),
+            "expect_action": expect,
+            "got_action": got,
+            "gate1_syntax": False,
+            "gate2_engine": False,
+            "gate3_quality": False,
+            "passed": False,
+            "engine_ms": 0.0,
+            "reason": "empty_dax",
+        }
+
+    candidate = str(dax).strip() if expect == "author_query" else strip_measure_header(str(dax))
+    if expect == "author_query":
+        g1_ok, g1_errs = _check_query_safety(candidate)
+    else:
+        g1_ok, g1_errs = check_dax_safety(candidate)
     if external_syntax_fn is not None:
         p_ok, p_diags = external_syntax_fn(candidate)
         if not p_ok:
@@ -357,16 +732,28 @@ def grade_hard_item(
             g1_errs = list(g1_errs) + [f"dax_parser:{d}" for d in p_diags]
 
     stripped = strip_dax_comments_and_strings(candidate)
-    g3_errs: list[str] = []
+    g3_errs = []
     if IFERROR_RE.search(stripped):
         g3_errs.append("iferror_forbidden")
     if TIME_INTEL_KEEPFILTERS_RE.search(stripped):
         g3_errs.append("keepfilters_time_intel_trap")
+    if expect == "optimize_perf":
+        ap = count_antipatterns(candidate)
+        bad = [k for k in PERF_ANTIPATTERN_KEYS if ap.get(k, 0) > 0]
+        if bad:
+            g3_errs.append(f"perf_antipatterns={','.join(bad)}")
+        for pat in item.get("forbidden_perf_patterns", []):
+            if pat.startswith("regex:"):
+                if re.search(pat[len("regex:") :], stripped, re.IGNORECASE | re.DOTALL):
+                    g3_errs.append(f"forbidden_perf_pattern={pat}")
+            elif pat.lower() in stripped.lower():
+                g3_errs.append(f"forbidden_perf_pattern={pat}")
     g3_ok = len(g3_errs) == 0
 
     g2_ok = True
-    g2_errs: list[str] = []
+    g2_errs = []
     total_engine_ms = 0.0
+    perf_metrics: dict[str, Any] = {}
     if run_engine:
         if not workspace_id or not dataset_id:
             raise ValueError("workspace_id and dataset_id are required when run_engine=True")
@@ -375,7 +762,7 @@ def grade_hard_item(
             g2_errs.append("skipped_due_to_gate1")
         else:
             for sl in item.get("query_slices", []):
-                q = _render_slice_query(sl, candidate)
+                q = _render_slice_query(sl, candidate_dax=candidate)
                 try:
                     rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
                     total_engine_ms += ms
@@ -398,9 +785,21 @@ def grade_hard_item(
                     g2_errs.append(f"{sl['name']}:{detail}")
                     break
 
+            if g2_ok and g3_ok and expect == "optimize_perf" and item.get("perf_slice"):
+                p_ok, p_errs, perf_metrics = _run_perf_gate(
+                    item,
+                    candidate,
+                    workspace_id=workspace_id,
+                    dataset_id=dataset_id,
+                    access_token=access_token,
+                )
+                if not p_ok:
+                    g3_ok = False
+                    g3_errs.extend(p_errs)
+
     reasons = list(g1_errs) + list(g2_errs) + list(g3_errs)
     passed = g1_ok and g2_ok and g3_ok
-    return {
+    out = {
         "id": item["id"],
         "family": item["family"],
         "tier": item.get("tier", "hard"),
@@ -413,12 +812,16 @@ def grade_hard_item(
         "engine_ms": round(total_engine_ms, 1),
         "reason": "ok" if passed else "; ".join(reasons),
     }
+    if perf_metrics:
+        out["perf"] = perf_metrics
+    return out
 
 
 def summarize_hard_results(
     records: list[dict[str, Any]],
     *,
     mode: str,
+    suite_name: str = "dax_bench_hard_v1",
     model: str | None = None,
     self_repair: int = 0,
     engine_verified: bool = True,
@@ -461,9 +864,9 @@ def summarize_hard_results(
     tot_mod_s = sum(mod_lat) / 1000.0
     tok_s = round(tot_tokens / tot_mod_s, 2) if (tot_tokens > 0 and tot_mod_s > 0) else None
 
-    out: dict[str, Any] = {
+    return {
         "mode": mode,
-        "suite": "dax_bench_hard_v1",
+        "suite": suite_name,
         "model": model,
         "self_repair": self_repair,
         "engine_verified": engine_verified,
@@ -485,7 +888,6 @@ def summarize_hard_results(
         "by_family": by_fam,
         "records": records,
     }
-    return out
 
 
 def run_hard_live(
@@ -494,6 +896,7 @@ def run_hard_live(
     schema_text: str,
     base_url: str,
     model: str,
+    suite_name: str = "dax_bench_hard_v1",
     max_tokens: int = 2048,
     temperature: float = 0.0,
     api_key: str | None = None,
@@ -509,7 +912,7 @@ def run_hard_live(
     checkpoint_path: Path | None = None,
     resume: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard."""
+    """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard v1 or v2."""
     done_by_id: dict[str, dict[str, Any]] = {}
     if resume and checkpoint_path and checkpoint_path.is_file():
         try:
@@ -528,7 +931,7 @@ def run_hard_live(
         total_ms = 0.0
         total_tokens = 0
         rounds = 0
-        action, dax, why = "parse_error", None, ""
+        action, dax, measures, why = "parse_error", None, None, ""
 
         for attempt in range(max(0, self_repair) + 1):
             rounds = attempt + 1
@@ -543,15 +946,15 @@ def run_hard_live(
             )
             total_ms += ms
             total_tokens += comp_tokens
-            action, dax, why = extract_candidate(raw)
+            action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
 
             if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
                 break
 
-            if action == "parse_error" or not dax:
-                issues = ["Return one valid JSON object with action, dax, and why."]
+            if action == "parse_error":
+                issues = ["Return one valid JSON object with action, dax/measures/functions, and why."]
             else:
-                issues = _syntax_only_repair_issues(dax, external_syntax_fn)
+                issues = _syntax_only_repair_issues(action, dax, measures, external_syntax_fn)
 
             if not issues:
                 break
@@ -569,6 +972,8 @@ def run_hard_live(
             item,
             action,
             dax,
+            measures=measures,
+            functions=functions,
             workspace_id=workspace_id,
             dataset_id=dataset_id,
             access_token=access_token,
@@ -579,6 +984,8 @@ def run_hard_live(
         res["model_latency_ms"] = round(total_ms, 1)
         res["completion_tokens"] = total_tokens
         res["dax"] = dax
+        if measures is not None:
+            res["measures"] = measures
         res["why"] = why
         return res
 
@@ -591,6 +998,7 @@ def run_hard_live(
         snap = summarize_hard_results(
             _ordered(),
             mode="hard_live",
+            suite_name=suite_name,
             model=model,
             self_repair=self_repair,
             engine_verified=run_engine,
@@ -615,6 +1023,7 @@ def run_hard_live(
     return summarize_hard_results(
         ordered,
         mode="hard_live",
+        suite_name=suite_name,
         model=model,
         self_repair=self_repair,
         engine_verified=run_engine,
@@ -630,19 +1039,50 @@ def materialize_gold_expected(
     access_token: str | None = None,
     external_syntax_fn: ExternalSyntaxFn | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Run every task's gold_dax on the live Tabular engine and populate exact expected_rows."""
+    """Run every task's gold solution on the live Tabular engine and populate exact expected_rows."""
     errors: list[str] = []
     for item in suite["items"]:
-        if item["expect_action"] in ("abstain_missing_schema", "keep_baseline"):
+        act = item["expect_action"].lower()
+        if act in ("abstain_missing_schema", "keep_baseline"):
             continue
-        gold = strip_measure_header(item.get("gold_dax") or "")
+
+        if act == "patch_measures":
+            merged = dict(item.get("baseline_measures") or {})
+            merged_fns = dict(item.get("baseline_functions") or {})
+            gold_m = item.get("gold_measures") or {}
+            gold_f = item.get("gold_functions") or {}
+            if external_syntax_fn is not None:
+                for mname, mexpr in gold_m.items():
+                    p_ok, p_diags = external_syntax_fn(strip_measure_header(mexpr))
+                    if not p_ok:
+                        errors.append(f"{item['id']}/{mname}: dax-parser failed on gold: {p_diags}")
+            merged.update({k: strip_measure_header(v) for k, v in gold_m.items()})
+            merged_fns.update({k: str(v).strip() for k, v in gold_f.items()})
+            for sl in item.get("query_slices", []):
+                q = _render_slice_query(
+                    sl,
+                    merged_measures=merged,
+                    merged_functions=merged_fns or None,
+                    measure_table=item.get("measure_table", "Sales"),
+                )
+                try:
+                    rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
+                    sl["expected_rows"] = rows
+                    sl["gold_engine_ms"] = ms
+                except Exception as exc:
+                    errors.append(f"{item['id']}/{sl['name']}: {exc}")
+            continue
+
+        gold = str(item.get("gold_dax") or "").strip()
+        if act != "author_query":
+            gold = strip_measure_header(gold)
         if external_syntax_fn is not None:
             p_ok, p_diags = external_syntax_fn(gold)
             if not p_ok:
                 errors.append(f"{item['id']}: dax-parser failed on gold_dax: {p_diags}")
                 continue
         for sl in item.get("query_slices", []):
-            q = _render_slice_query(sl, gold)
+            q = _render_slice_query(sl, candidate_dax=gold)
             try:
                 rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
                 sl["expected_rows"] = rows
@@ -653,14 +1093,14 @@ def materialize_gold_expected(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="3-Gate execution and live runner for DAX-Bench Hard.")
+    ap = argparse.ArgumentParser(description="3-Gate execution and live runner for DAX-Bench Hard (v1 and v2).")
     ap.add_argument("--mode", choices=["materialize", "oracle", "grade", "live"], default="oracle")
     ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
     ap.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA_MD)
     ap.add_argument("--workspace-id", default=os.environ.get("DAX_HARD_WORKSPACE_ID"))
     ap.add_argument("--dataset-id", default=os.environ.get("DAX_HARD_DATASET_ID"))
     ap.add_argument("--access-token", default=os.environ.get("POWERBI_ACCESS_TOKEN"))
-    ap.add_argument("--predictions", type=Path, default=None, help="JSON map {task_id: {action, dax, why} or raw text}")
+    ap.add_argument("--predictions", type=Path, default=None, help="JSON map {task_id: {action, dax, measures, why} or raw text}")
     ap.add_argument("--base-url", default="http://127.0.0.1:8080")
     ap.add_argument("--model", default="dax-model")
     ap.add_argument("--api-key", default=None)
@@ -678,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     suite = json.loads(args.suite.read_text(encoding="utf-8"))
+    suite_name = str(suite.get("suite") or args.suite.stem)
     items = list(suite["items"])
     if args.limit > 0:
         items = items[: args.limit]
@@ -716,10 +1157,13 @@ def main(argv: list[str] | None = None) -> int:
             base_rejected = 0
             base_survivors = []
             for item in items:
+                act = item["expect_action"].lower()
                 r = grade_hard_item(
                     item,
-                    item["expect_action"],
+                    act,
                     item.get("gold_dax"),
+                    measures=item.get("gold_measures"),
+                    functions=item.get("gold_functions"),
                     workspace_id=args.workspace_id,
                     dataset_id=args.dataset_id,
                     access_token=args.access_token,
@@ -727,12 +1171,30 @@ def main(argv: list[str] | None = None) -> int:
                     run_engine=not args.no_engine,
                 )
                 gold_res.append(r)
-                if item["expect_action"] in ("fix", "optimize") and item.get("baseline_dax") and not args.no_engine:
+                if act in ("fix", "optimize", "optimize_perf") and item.get("baseline_dax") and not args.no_engine:
                     base_checked += 1
                     br = grade_hard_item(
                         item,
-                        item["expect_action"],
+                        act,
                         item["baseline_dax"],
+                        workspace_id=args.workspace_id,
+                        dataset_id=args.dataset_id,
+                        access_token=args.access_token,
+                        external_syntax_fn=ext_fn,
+                        run_engine=True,
+                    )
+                    if not br["passed"]:
+                        base_rejected += 1
+                    else:
+                        base_survivors.append(item["id"])
+                elif act == "patch_measures" and item.get("baseline_measures") and not args.no_engine:
+                    base_checked += 1
+                    br = grade_hard_item(
+                        item,
+                        act,
+                        None,
+                        measures=dict(item["baseline_measures"]),
+                        functions=dict(item.get("baseline_functions") or {}) or None,
                         workspace_id=args.workspace_id,
                         dataset_id=args.dataset_id,
                         access_token=args.access_token,
@@ -748,6 +1210,7 @@ def main(argv: list[str] | None = None) -> int:
             n = len(gold_res)
             summary = {
                 "mode": "hard_oracle",
+                "suite": suite_name,
                 "items_total": n,
                 "gold_passed": passed,
                 "gold_pass_rate": round(passed / n, 4) if n else 0.0,
@@ -768,6 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
                 schema_text=schema_text,
                 base_url=args.base_url,
                 model=args.model,
+                suite_name=suite_name,
                 max_tokens=args.max_tokens,
                 temperature=args.temperature,
                 api_key=args.api_key,
@@ -794,17 +1258,25 @@ def main(argv: list[str] | None = None) -> int:
         records = []
         for item in items:
             raw = preds.get(item["id"])
+            measures = None
+            functions = None
             if isinstance(raw, dict):
                 action = str(raw.get("action") or "")
                 dax = raw.get("dax")
+                if isinstance(raw.get("measures"), dict):
+                    measures = {str(k): str(v) for k, v in raw["measures"].items() if v is not None}
+                if isinstance(raw.get("functions"), dict):
+                    functions = {str(k): str(v) for k, v in raw["functions"].items() if v is not None}
             elif isinstance(raw, str):
-                action, dax, _ = extract_candidate(raw)
+                action, dax, measures, functions, _ = extract_hard_candidate_v2(raw)
             else:
                 action, dax = "missing", None
             r = grade_hard_item(
                 item,
                 action,
                 dax,
+                measures=measures,
+                functions=functions,
                 workspace_id=args.workspace_id,
                 dataset_id=args.dataset_id,
                 access_token=args.access_token,
@@ -816,6 +1288,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = summarize_hard_results(
             records,
             mode="hard_grade",
+            suite_name=suite_name,
             model=args.model,
             self_repair=args.self_repair,
             engine_verified=not args.no_engine,

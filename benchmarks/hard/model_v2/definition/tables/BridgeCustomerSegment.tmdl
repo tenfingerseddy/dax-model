@@ -1,0 +1,37 @@
+table 'BridgeCustomerSegment'
+
+	column 'CustomerKey'
+		dataType: int64
+		sourceColumn: [CustomerKey]
+
+	column 'SegmentKey'
+		dataType: int64
+		sourceColumn: [SegmentKey]
+
+	column 'AllocationPct'
+		dataType: double
+		sourceColumn: [AllocationPct]
+
+	partition 'BridgeCustomerSegment' = calculated
+		mode: import
+		source =
+			UNION(
+			    SELECTCOLUMNS(
+			        FILTER(GENERATESERIES(1, 120, 1), MOD([Value], 2) = 1),
+			        "CustomerKey", [Value],
+			        "SegmentKey", MOD([Value], 4) + 1,
+			        "AllocationPct", 1.0
+			    ),
+			    SELECTCOLUMNS(
+			        FILTER(GENERATESERIES(1, 120, 1), MOD([Value], 2) = 0),
+			        "CustomerKey", [Value],
+			        "SegmentKey", MOD([Value], 4) + 1,
+			        "AllocationPct", 0.6
+			    ),
+			    SELECTCOLUMNS(
+			        FILTER(GENERATESERIES(1, 120, 1), MOD([Value], 2) = 0),
+			        "CustomerKey", [Value],
+			        "SegmentKey", MOD([Value] + 1, 4) + 1,
+			        "AllocationPct", 0.4
+			    )
+			)

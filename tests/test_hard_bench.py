@@ -10,6 +10,8 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks" / "hard"))
 from build_model import build_tmdl_model  # noqa: E402
+from build_model_v2 import build_tmdl_model_v2  # noqa: E402
+from enterprise_catalog import ENTERPRISE_FUNCTIONS, ENTERPRISE_MEASURES  # noqa: E402
 from dax_eval.hard_runner import (  # noqa: E402
     DEFAULT_HARD_SUITE,
     DEFAULT_SCHEMA_MD,
@@ -240,3 +242,125 @@ def test_run_hard_live_syntax_repair_behaviour_rates_and_resume(tmp_path: Path) 
     assert calls_first == 4  # 2 for ASTRA-01 + 1 for FABLE-06 + 1 for FABLE-07
     assert state["calls"] == calls_first  # resume made zero extra HTTP requests
     assert res2["passed"] == 2
+
+
+def test_build_tmdl_model_v2_has_100_measures_6_udfs_and_3_calc_groups(tmp_path: Path) -> None:
+    assert len(ENTERPRISE_MEASURES) == 100
+    assert len(ENTERPRISE_FUNCTIONS) == 6
+    m_v2 = build_tmdl_model_v2(tmp_path / "model_v2", seed=0)
+
+    db_tmdl = (m_v2 / "definition" / "database.tmdl").read_text(encoding="utf-8")
+    assert "compatibilityLevel: 1702" in db_tmdl
+
+    fns_tmdl = (m_v2 / "definition" / "functions.tmdl").read_text(encoding="utf-8")
+    for fn_name in ENTERPRISE_FUNCTIONS:
+        assert f"function {fn_name} =" in fns_tmdl
+
+    sales_tmdl = (m_v2 / "definition" / "tables" / "Sales.tmdl").read_text(encoding="utf-8")
+    assert sales_tmdl.count("\n\tmeasure '") == 100
+
+    for cg in ("Time Calc.tmdl", "Channel View.tmdl", "Display Scale.tmdl"):
+        assert (m_v2 / "definition" / "tables" / cg).is_file()
+
+
+def test_grade_hard_v2_patch_measures_with_udfs_author_query_and_perf_gate() -> None:
+    # 1. patch_measures supporting both measures and UDF function overrides
+    patch_item = {
+        "id": "V2-PATCH-TEST",
+        "family": "enterprise_100m_repo_debug",
+        "expect_action": "patch_measures",
+        "baseline_measures": {"A": "SUM('Sales'[Quantity])", "B": "[A] * 2"},
+        "baseline_functions": {"FxConvert": "(amount : NUMERIC VAL) => amount"},
+        "query_slices": [],
+    }
+    res_patch = grade_hard_item(
+        patch_item,
+        "patch_measures",
+        None,
+        measures={"A": "SUM('Sales'[Quantity])"},
+        functions={"FxConvert": "(amount : NUMERIC VAL) => amount * 1.0"},
+        run_engine=False,
+    )
+    assert res_patch["passed"]
+
+    # Reject unknown measure name in patch
+    res_bad_patch = grade_hard_item(
+        patch_item,
+        "patch_measures",
+        None,
+        measures={"NonExistentMeasure": "1"},
+        run_engine=False,
+    )
+    assert not res_bad_patch["passed"] and "unknown_measure_patch" in res_bad_patch["reason"]
+
+    # 2. optimize_perf rejects forbidden anti-patterns offline
+    perf_item = {
+        "id": "V2-PERF-TEST",
+        "family": "perf_50k_vertipaq",
+        "expect_action": "optimize_perf",
+        "forbidden_perf_patterns": [r"FILTER\s*\(\s*'Sales'"],
+        "query_slices": [],
+    }
+    res_slow = grade_hard_item(
+        perf_item,
+        "optimize_perf",
+        "CALCULATE([Net Sales], FILTER('Sales', 'Sales'[Channel] = \"Direct\"))",
+        run_engine=False,
+    )
+    assert not res_slow["passed"] and ("perf_antipattern" in res_slow["reason"] or "forbidden_perf" in res_slow["reason"])
+    res_fast = grade_hard_item(
+        perf_item,
+        "optimize_perf",
+        "CALCULATE([Net Sales], KEEPFILTERS('Sales'[Channel] = \"Direct\"))",
+        run_engine=False,
+    )
+    assert res_fast["passed"]
+
+    # 3. author_query requires EVALUATE
+    q_item = {
+        "id": "V2-QUERY-TEST",
+        "family": "full_dax_query",
+        "expect_action": "author_query",
+        "query_slices": [],
+    }
+    res_q_bad = grade_hard_item(q_item, "author_query", "SUM('Sales'[Quantity])", run_engine=False)
+    assert not res_q_bad["passed"] and "missing_evaluate_clause" in res_q_bad["reason"]
+    res_q_ok = grade_hard_item(
+        q_item,
+        "author_query",
+        "EVALUATE SUMMARIZECOLUMNS('Store'[Region], \"Net\", [Net Sales])",
+        run_engine=False,
+    )
+    assert res_q_ok["passed"]
+
+    # 4. v2 leaderboard entry auto-detection
+    v2_run = {
+        "mode": "hard_grade",
+        "suite": "dax_bench_hard_v2",
+        "model": "v2-test-model",
+        "engine_verified": True,
+        "items_total": 18,
+        "passed": 12,
+        "gate1_rate": 1.0,
+        "gate3_rate": 1.0,
+    }
+    v2_entry = build_entry_from_run(
+        v2_run,
+        entry_id="v2-test-model",
+        model_name="V2 Test Model",
+        model_url="https://example.com/v2",
+        base_model="TestBase",
+        artifact_type="api",
+        params_total_b=None,
+        params_active_b=None,
+        quant="API",
+        license_name="Proprietary",
+        hardware="Cloud API",
+        runtime="API",
+        contributor="@test",
+        reproduce_cmd="python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode live",
+    )
+    assert v2_entry["scores"]["dax_bench_hard_v2_passed"] == 12
+    assert v2_entry["scores"]["dax_bench_hard_v2_total"] == 18
+    assert v2_entry["scores"]["dax_bench_hard_v1_passed"] is None
+    assert validate_entry(v2_entry, expected_slug="v2-test-model") == []

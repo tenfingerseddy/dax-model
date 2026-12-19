@@ -1,0 +1,52 @@
+table 'Date'
+	dataCategory: Time
+
+	column 'Date'
+		dataType: dateTime
+		isKey
+		formatString: yyyy-mm-dd
+		sourceColumn: [Date]
+
+	column 'Year'
+		dataType: int64
+		sourceColumn: [Year]
+
+	column 'FiscalYear'
+		dataType: string
+		sourceColumn: [FiscalYear]
+
+	column 'FiscalQuarter'
+		dataType: string
+		sourceColumn: [FiscalQuarter]
+
+	column 'YearMonth'
+		dataType: string
+		sourceColumn: [YearMonth]
+
+	column 'MonthNumber'
+		dataType: int64
+		sourceColumn: [MonthNumber]
+
+	column 'FiscalMonthOrder'
+		dataType: int64
+		sourceColumn: [FiscalMonthOrder]
+
+	column 'IsWorkingDay'
+		dataType: boolean
+		sourceColumn: [IsWorkingDay]
+
+	partition 'Date' = calculated
+		mode: import
+		source =
+			ADDCOLUMNS(
+			    CALENDAR(DATE(2024, 7, 1), DATE(2026, 6, 30)),
+			    "Year", YEAR([Date]),
+			    "FiscalYear", "FY" & IF(MONTH([Date]) >= 7, YEAR([Date]) + 1, YEAR([Date])),
+			    "FiscalQuarter",
+			        "FY" & RIGHT(IF(MONTH([Date]) >= 7, YEAR([Date]) + 1, YEAR([Date])), 2)
+			        & " Q" & INT((MOD(MONTH([Date]) + 5, 12)) / 3) + 1,
+			    "YearMonth", FORMAT([Date], "yyyy-MM"),
+			    "MonthNumber", MONTH([Date]),
+			    "FiscalMonthOrder", MOD(MONTH([Date]) + 5, 12) + 1,
+			    "IsWorkingDay", WEEKDAY([Date], 2) <= 5
+			)

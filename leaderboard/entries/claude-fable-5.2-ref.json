@@ -11,7 +11,7 @@
   "license": "Proprietary",
   "hardware": "Cloud API",
   "runtime": "Claude Code",
-  "date": "2026-12-18",
+  "date": "2026-12-19",
   "contributor": "@tenfingerseddy",
   "verification": "certified_maintainer",
   "benchmark_suite": "dax_bench_hard_v1",
@@ -31,8 +31,10 @@
     "tok_per_sec": null,
     "ram_gib": null,
     "parser_verified": true,
-    "engine_verified": true
+    "engine_verified": true,
+    "dax_bench_hard_v2_passed": 17,
+    "dax_bench_hard_v2_total": 18
   },
-  "reproduce_cmd": "python3 -m dax_eval.hard_runner --mode grade --suite benchmarks/hard/dax_bench_hard_v1.json --predictions preds.json --workspace-id <WS> --dataset-id <DS>",
+  "reproduce_cmd": "python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode live --workspace-id <WORKSPACE_ID> --dataset-id <DATASET_ID> --out hard_v2.json",
   "notes": "Blind Pass@1 calibration reference graded live on Microsoft Fabric Analysis Services (compatibilityLevel 1604) + dax-parser."
 }

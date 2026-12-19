@@ -1,0 +1,28 @@
+table 'Channel View'
+
+	calculationGroup
+		precedence: 15
+
+		calculationItem 'All Channels' = SELECTEDMEASURE()
+
+		calculationItem 'Direct Only' =
+				CALCULATE(
+				    SELECTEDMEASURE(),
+				    KEEPFILTERS('Sales'[Channel] = "Direct")
+				)
+
+		calculationItem 'Partner Only' =
+				CALCULATE(
+				    SELECTEDMEASURE(),
+				    KEEPFILTERS('Sales'[Channel] = "Partner")
+				)
+
+	column 'Channel View'
+		dataType: string
+		sourceColumn: Name
+		sortByColumn: Ordinal
+
+	column 'Ordinal'
+		dataType: int64
+		isHidden
+		sourceColumn: Ordinal

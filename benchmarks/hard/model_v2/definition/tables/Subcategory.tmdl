@@ -1,0 +1,33 @@
+table 'Subcategory'
+
+	column 'SubcategoryKey'
+		dataType: int64
+		isKey
+		sourceColumn: [SubcategoryKey]
+
+	column 'SubcategoryName'
+		dataType: string
+		sourceColumn: [SubcategoryName]
+
+	column 'Category'
+		dataType: string
+		sourceColumn: [Category]
+
+	column 'DefaultMarginFloor'
+		dataType: double
+		sourceColumn: [DefaultMarginFloor]
+
+	partition 'Subcategory' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "SubcategoryKey", INTEGER, "SubcategoryName", STRING, "Category", STRING, "DefaultMarginFloor", DOUBLE,
+			    {
+			        { 10, "Laptops", "Hardware", 0.22 },
+			        { 20, "Monitors", "Hardware", 0.25 },
+			        { 30, "Docks & Hubs", "Accessories", 0.34 },
+			        { 40, "Cables & Adapters", "Accessories", 0.40 },
+			        { 50, "Managed Support", "Services", 0.45 },
+			        { 60, "Advisory & Setup", "Services", 0.50 }
+			    }
+			)

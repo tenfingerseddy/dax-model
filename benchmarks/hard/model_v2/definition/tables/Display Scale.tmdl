@@ -1,0 +1,25 @@
+table 'Display Scale'
+
+	calculationGroup
+		precedence: 10
+
+		calculationItem 'Actual' = SELECTEDMEASURE()
+
+		calculationItem 'Thousands' =
+				IF(
+				    ISSELECTEDMEASURE([Gross Margin %], [Order Count]),
+				    SELECTEDMEASURE(),
+				    DIVIDE(SELECTEDMEASURE(), 1000)
+				)
+
+			formatStringDefinition = IF(ISSELECTEDMEASURE([Gross Margin %], [Order Count]), SELECTEDMEASUREFORMATSTRING(), "#,0.0""K""")
+
+	column 'Scale'
+		dataType: string
+		sourceColumn: Name
+		sortByColumn: Ordinal
+
+	column 'Ordinal'
+		dataType: int64
+		isHidden
+		sourceColumn: Ordinal

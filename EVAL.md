@@ -18,7 +18,7 @@ Run command: `./eval.sh` (exits 0 on pass and prints a single JSON summary line)
 3. **Unit tests:** Runs `python3 -m pytest --basetemp ~/.cache/dax-model-pytest -q tests/`.
 4. **Benchmark oracle gate:** Runs `python3 -m dax_eval.runner --mode oracle` against `benchmarks/dax_bench_100.json` (requiring `oracle_gold_pass_rate == 1.0` and `buggy_baseline_reject_rate == 1.0`). All 120 gold and baseline formulas in `benchmarks/dax_bench_100.json` are also verified with 0 syntax diagnostics against sibling parser `tenfingerseddy/dax-parser`.
 5. **Community leaderboard integrity:** Runs `python3 -m dax_eval.leaderboard validate` to verify every `leaderboard/entries/*.json` submission schema and confirm `LEADERBOARD.md` is rendered cleanly in sync.
-6. **DAX-Bench Hard offline gate:** Runs `python3 -m dax_eval.hard_runner --mode oracle --no-engine` against `benchmarks/hard/dax_bench_hard_v1.json` (24 tasks, 80 live-Fabric-materialized slices, `benchmarks/hard/SPEC.md` dash-free).
+6. **DAX-Bench Hard v1 and v2 offline gates:** Runs `python3 -m dax_eval.hard_runner --mode oracle --no-engine` against both `benchmarks/hard/dax_bench_hard_v1.json` (24 tasks) and `benchmarks/hard/dax_bench_hard_v2.json` (18 tasks on the 100-measure + 6-UDF + 3-Calculation-Group 50K-row model), plus dash-free checks on all specs and calibration reports.
 7. **Optional live model check:** When `DAX_EVAL_BASE_URL` is set, runs `python3 -m dax_eval.runner --mode live --base-url "$DAX_EVAL_BASE_URL"` (optionally with `DAX_PARSER_SERVER` or `DAX_PARSER_CMD` for strict external grammar verification) and adds live accuracy and latency metrics to the JSON output.
 
 ## Keep / Revert Rule

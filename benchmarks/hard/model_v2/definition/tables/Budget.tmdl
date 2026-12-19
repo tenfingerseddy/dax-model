@@ -1,0 +1,35 @@
+table 'Budget'
+
+	column 'YearMonth'
+		dataType: string
+		sourceColumn: [YearMonth]
+
+	column 'Category'
+		dataType: string
+		sourceColumn: [Category]
+
+	column 'Region'
+		dataType: string
+		sourceColumn: [Region]
+
+	column 'BudgetAmount'
+		dataType: double
+		sourceColumn: [BudgetAmount]
+
+	partition 'Budget' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			    FILTER(
+			        CROSSJOIN(
+			            SELECTCOLUMNS(GENERATESERIES(0, 23, 1), "_mi", [Value]),
+			            DATATABLE("_cat", STRING, {{"Hardware"}, {"Accessories"}, {"Services"}}),
+			            DATATABLE("_reg", STRING, {{"NSW"}, {"VIC"}, {"QLD"}, {"NZ"}})
+			        ),
+			        MOD([_mi] * 7 + LEN([_cat]) + LEN([_reg]) + 0, 6) <> 0
+			    ),
+			    "YearMonth", FORMAT(EDATE(DATE(2024, 7, 1), [_mi]), "yyyy-MM"),
+			    "Category", [_cat],
+			    "Region", [_reg],
+			    "BudgetAmount", CONVERT(85000 + MOD([_mi] * 1300 + LEN([_cat]) * 7000 + LEN([_reg]) * 4500 + 0, 95000), DOUBLE)
+			)

@@ -1,0 +1,41 @@
+table 'InventorySnapshot'
+
+	column 'SnapshotDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [SnapshotDate]
+
+	column 'ProductKey'
+		dataType: int64
+		sourceColumn: [ProductKey]
+
+	column 'StoreKey'
+		dataType: int64
+		sourceColumn: [StoreKey]
+
+	column 'OnHandQty'
+		dataType: int64
+		sourceColumn: [OnHandQty]
+
+	column 'UnitSnapshotCost'
+		dataType: double
+		sourceColumn: [UnitSnapshotCost]
+
+	partition 'InventorySnapshot' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			    FILTER(
+			        CROSSJOIN(
+			            SELECTCOLUMNS(GENERATESERIES(0, 47, 1), "_m", [Value]),
+			            SELECTCOLUMNS(GENERATESERIES(1, 24, 1), "_p", [Value]),
+			            SELECTCOLUMNS(GENERATESERIES(1, 8, 1), "_s", [Value])
+			        ),
+			        MOD([_m] * 3 + [_p] + [_s] + 0, 5) <> 0
+			    ),
+			    "SnapshotDate", DATE(2024, 7, 1) + [_m] * 15 + MOD([_s], 3),
+			    "ProductKey", [_p],
+			    "StoreKey", [_s],
+			    "OnHandQty", IF(MOD([_m] + [_p] * 2 + [_s] + 0, 17) = 0, 0, MOD([_m] * 7 + [_p] * 5 + [_s] * 3 + 0, 60) + 5),
+			    "UnitSnapshotCost", CONVERT(50 + MOD([_p] * 73 + 0, 650), DOUBLE)
+			)

@@ -1,0 +1,23 @@
+table 'Segment'
+
+	column 'SegmentKey'
+		dataType: int64
+		isKey
+		sourceColumn: [SegmentKey]
+
+	column 'SegmentName'
+		dataType: string
+		sourceColumn: [SegmentName]
+
+	partition 'Segment' = calculated
+		mode: import
+		source =
+			DATATABLE(
+			    "SegmentKey", INTEGER, "SegmentName", STRING,
+			    {
+			        { 1, "Strategic" },
+			        { 2, "Cloud" },
+			        { 3, "Public" },
+			        { 4, "Partner" }
+			    }
+			)

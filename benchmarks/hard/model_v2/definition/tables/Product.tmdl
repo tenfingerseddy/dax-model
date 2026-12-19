@@ -1,0 +1,49 @@
+table 'Product'
+
+	column 'ProductKey'
+		dataType: int64
+		isKey
+		sourceColumn: [ProductKey]
+
+	column 'SKU'
+		dataType: string
+		sourceColumn: [SKU]
+
+	column 'ProductName'
+		dataType: string
+		sourceColumn: [ProductName]
+
+	column 'SubcategoryKey'
+		dataType: int64
+		sourceColumn: [SubcategoryKey]
+
+	column 'Color'
+		dataType: string
+		sourceColumn: [Color]
+
+	column 'UnitCost'
+		dataType: double
+		sourceColumn: [UnitCost]
+
+	column 'ListPrice'
+		dataType: double
+		sourceColumn: [ListPrice]
+
+	partition 'Product' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			    GENERATESERIES(1, 24, 1),
+			    "ProductKey", [Value],
+			    "SKU", "SKU-" & FORMAT([Value], "000"),
+			    "ProductName", "Product " & FORMAT([Value], "00"),
+			    "SubcategoryKey", (INT(([Value] - 1) / 4) + 1) * 10,
+			    "Color",
+			        IF(
+			            [Value] >= 17,
+			            SWITCH(MOD([Value], 3), 0, "Blue", 1, "Silver", "Graphite"),
+			            SWITCH(MOD([Value], 4), 0, "Black", 1, "Silver", 2, "Blue", "Graphite")
+			        ),
+			    "UnitCost", CONVERT(50 + MOD([Value] * 73 + 0, 650), DOUBLE),
+			    "ListPrice", CONVERT(95 + MOD([Value] * 73 + 0, 650) * 1.55, DOUBLE)
+			)

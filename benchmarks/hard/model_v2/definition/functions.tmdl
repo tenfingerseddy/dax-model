@@ -1,0 +1,11 @@
+function FxConvert = (amount : DOUBLE, rate : DOUBLE) => IF(NOT ISBLANK(amount) && NOT ISBLANK(rate) && rate > 0, amount * rate)
+
+function SafeRatio = (num : DOUBLE, den : DOUBLE) => IF(NOT ISBLANK(num) && NOT ISBLANK(den) && den <> 0, DIVIDE(num, den))
+
+function MarginGap = (actualMargin : DOUBLE, salesAmt : DOUBLE, floorPct : DOUBLE) => IF(NOT ISBLANK(actualMargin) && NOT ISBLANK(salesAmt), actualMargin - salesAmt * floorPct)
+
+function AllocShare = (amount : DOUBLE, weightCell : DOUBLE, weightOuter : DOUBLE) => IF(NOT ISBLANK(amount) && weightCell > 0 && weightOuter > 0, amount * DIVIDE(weightCell, weightOuter))
+
+function DiscountRate = (disc : DOUBLE, gross : DOUBLE) => IF(NOT ISBLANK(disc) && gross > 0, DIVIDE(disc, gross))
+
+function VarianceStrict = (actual : DOUBLE, target : DOUBLE) => IF(NOT ISBLANK(actual) && NOT ISBLANK(target), actual - target)

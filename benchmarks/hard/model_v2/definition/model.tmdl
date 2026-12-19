@@ -1,0 +1,20 @@
+model Model
+	culture: en-AU
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	discourageImplicitMeasures
+
+ref table 'Date'
+ref table 'Subcategory'
+ref table 'Product'
+ref table 'Store'
+ref table 'Customer'
+ref table 'Segment'
+ref table 'BridgeCustomerSegment'
+ref table 'Sales'
+ref table 'InventorySnapshot'
+ref table 'Budget'
+ref table 'FxRate'
+ref table 'ThresholdParam'
+ref table 'Time Calc'
+ref table 'Channel View'
+ref table 'Display Scale'

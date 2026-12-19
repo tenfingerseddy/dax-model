@@ -1,0 +1,486 @@
+table 'Sales'
+
+	column 'SalesOrderKey'
+		dataType: int64
+		sourceColumn: [SalesOrderKey]
+
+	column 'OrderDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [OrderDate]
+
+	column 'ShipDate'
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		sourceColumn: [ShipDate]
+
+	column 'ProductKey'
+		dataType: int64
+		sourceColumn: [ProductKey]
+
+	column 'StoreKey'
+		dataType: int64
+		sourceColumn: [StoreKey]
+
+	column 'CustomerKey'
+		dataType: int64
+		sourceColumn: [CustomerKey]
+
+	column 'Quantity'
+		dataType: int64
+		sourceColumn: [Quantity]
+
+	column 'UnitPrice'
+		dataType: double
+		sourceColumn: [UnitPrice]
+
+	column 'DiscountAmount'
+		dataType: double
+		sourceColumn: [DiscountAmount]
+
+	column 'Channel'
+		dataType: string
+		sourceColumn: [Channel]
+
+	measure 'Net Sales' =
+			SUMX('Sales', 'Sales'[Quantity] * 'Sales'[UnitPrice] - COALESCE('Sales'[DiscountAmount], 0))
+		formatString: #,0.00
+
+	measure 'Gross Sales' =
+			SUMX('Sales', 'Sales'[Quantity] * 'Sales'[UnitPrice])
+		formatString: #,0.00
+
+	measure 'Total Discount' =
+			SUM('Sales'[DiscountAmount])
+		formatString: #,0.00
+
+	measure 'Total Units' =
+			SUM('Sales'[Quantity])
+		formatString: #,0
+
+	measure 'Total Cost' =
+			SUMX('Sales', 'Sales'[Quantity] * RELATED('Product'[UnitCost]))
+		formatString: #,0.00
+
+	measure 'Gross Margin' =
+			SUMX('Sales', 'Sales'[Quantity] * ('Sales'[UnitPrice] - RELATED('Product'[UnitCost])) - COALESCE('Sales'[DiscountAmount], 0))
+		formatString: #,0.00
+
+	measure 'Gross Margin %' =
+			SafeRatio([Gross Margin], [Net Sales])
+		formatString: 0.0%
+
+	measure 'Order Count' =
+			DISTINCTCOUNT('Sales'[SalesOrderKey])
+		formatString: #,0
+
+	measure 'Line Count' =
+			COUNTROWS('Sales')
+		formatString: #,0
+
+	measure 'Active Customer Count' =
+			DISTINCTCOUNT('Sales'[CustomerKey])
+		formatString: #,0
+
+	measure 'Active Product Count' =
+			CALCULATE(COUNTROWS(DISTINCT('Product'[ProductKey])), CROSSFILTER('Sales'[ProductKey], 'Product'[ProductKey], Both))
+		formatString: #,0
+
+	measure 'Active Store Count' =
+			DISTINCTCOUNT('Sales'[StoreKey])
+		formatString: #,0
+
+	measure 'Orphan Sales' =
+			CALCULATE([Net Sales], KEEPFILTERS(ISBLANK('Product'[ProductKey])))
+		formatString: #,0.00
+
+	measure 'Orphan Line Count' =
+			CALCULATE(COUNTROWS('Sales'), KEEPFILTERS(ISBLANK('Product'[ProductKey])))
+		formatString: #,0
+
+	measure 'Physical Net Sales' =
+			CALCULATE([Net Sales], KEEPFILTERS(FILTER(VALUES('Product'[ProductKey]), NOT ISBLANK('Product'[ProductKey]))))
+		formatString: #,0.00
+
+	measure 'Physical Gross Margin' =
+			CALCULATE([Gross Margin], KEEPFILTERS(FILTER(VALUES('Product'[ProductKey]), NOT ISBLANK('Product'[ProductKey]))))
+		formatString: #,0.00
+
+	measure 'Physical Gross Margin %' =
+			SafeRatio([Physical Gross Margin], [Physical Net Sales])
+		formatString: 0.0%
+
+	measure 'Physical Units' =
+			CALCULATE([Total Units], KEEPFILTERS(FILTER(VALUES('Product'[ProductKey]), NOT ISBLANK('Product'[ProductKey]))))
+		formatString: #,0
+
+	measure 'Physical Order Count' =
+			CALCULATE([Order Count], KEEPFILTERS(FILTER(VALUES('Product'[ProductKey]), NOT ISBLANK('Product'[ProductKey]))))
+		formatString: #,0
+
+	measure 'Zero Qty Line Count' =
+			CALCULATE(COUNTROWS('Sales'), KEEPFILTERS('Sales'[Quantity] = 0))
+		formatString: #,0
+
+	measure 'Direct Net Sales' =
+			CALCULATE([Net Sales], KEEPFILTERS('Sales'[Channel] = "Direct"))
+		formatString: #,0.00
+
+	measure 'Partner Net Sales' =
+			CALCULATE([Net Sales], KEEPFILTERS('Sales'[Channel] = "Partner"))
+		formatString: #,0.00
+
+	measure 'Direct Share %' =
+			SafeRatio([Direct Net Sales], [Net Sales])
+		formatString: 0.0%
+
+	measure 'Partner Share %' =
+			SafeRatio([Partner Net Sales], [Net Sales])
+		formatString: 0.0%
+
+	measure 'Average Order Value' =
+			SafeRatio([Net Sales], [Order Count])
+		formatString: #,0.00
+
+	measure 'Average Selling Price' =
+			SafeRatio([Net Sales], [Total Units])
+		formatString: #,0.00
+
+	measure 'Average Unit Cost' =
+			SafeRatio([Total Cost], [Total Units])
+		formatString: #,0.00
+
+	measure 'List Revenue' =
+			SUMX('Sales', 'Sales'[Quantity] * RELATED('Product'[ListPrice]))
+		formatString: #,0.00
+
+	measure 'Price Realization %' =
+			SafeRatio([Physical Net Sales], [List Revenue])
+		formatString: 0.0%
+
+	measure 'Discounted Line Count' =
+			CALCULATE(COUNTROWS('Sales'), KEEPFILTERS(NOT ISBLANK('Sales'[DiscountAmount]) && 'Sales'[DiscountAmount] > 0))
+		formatString: #,0
+
+	measure 'Discounted Sales' =
+			CALCULATE([Net Sales], KEEPFILTERS(NOT ISBLANK('Sales'[DiscountAmount]) && 'Sales'[DiscountAmount] > 0))
+		formatString: #,0.00
+
+	measure 'Discount Rate %' =
+			DiscountRate([Total Discount], [Gross Sales])
+		formatString: 0.0%
+
+	measure 'High Discount Sales' =
+			VAR __cut = SELECTEDVALUE('ThresholdParam'[ThresholdValue])
+			RETURN IF(NOT ISBLANK(__cut), SUMX(FILTER('Sales', VAR __g = 'Sales'[Quantity] * 'Sales'[UnitPrice] VAR __r = DiscountRate('Sales'[DiscountAmount], __g) RETURN NOT ISBLANK(__r) && __r >= __cut), 'Sales'[Quantity] * 'Sales'[UnitPrice] - 'Sales'[DiscountAmount]))
+		formatString: #,0.00
+
+	measure 'High Discount Share %' =
+			SafeRatio([High Discount Sales], [Net Sales])
+		formatString: 0.0%
+
+	measure 'Net Sales per Customer' =
+			SafeRatio([Net Sales], [Active Customer Count])
+		formatString: #,0.00
+
+	measure 'Shipped Net Sales' =
+			CALCULATE([Net Sales], USERELATIONSHIP('Sales'[ShipDate], 'Date'[Date]))
+		formatString: #,0.00
+
+	measure 'Shipped Units' =
+			CALCULATE([Total Units], USERELATIONSHIP('Sales'[ShipDate], 'Date'[Date]))
+		formatString: #,0
+
+	measure 'Shipped Order Count' =
+			CALCULATE([Order Count], USERELATIONSHIP('Sales'[ShipDate], 'Date'[Date]))
+		formatString: #,0
+
+	measure 'Order Net Sales AUD' =
+			SUMX('Sales', VAR __dt = 'Sales'[OrderDate] VAR __ccy = RELATED('Store'[CurrencyCode]) VAR __rate = MAXX(FILTER('FxRate', 'FxRate'[CurrencyCode] = __ccy && 'FxRate'[EffectiveFrom] <= __dt && 'FxRate'[EffectiveTo] >= __dt), 'FxRate'[RateToAUD]) RETURN FxConvert('Sales'[Quantity] * 'Sales'[UnitPrice] - COALESCE('Sales'[DiscountAmount], 0), __rate))
+		formatString: #,0.00
+
+	measure 'Order Gross Margin AUD' =
+			SUMX('Sales', VAR __dt = 'Sales'[OrderDate] VAR __ccy = RELATED('Store'[CurrencyCode]) VAR __rate = MAXX(FILTER('FxRate', 'FxRate'[CurrencyCode] = __ccy && 'FxRate'[EffectiveFrom] <= __dt && 'FxRate'[EffectiveTo] >= __dt), 'FxRate'[RateToAUD]) RETURN FxConvert('Sales'[Quantity] * ('Sales'[UnitPrice] - RELATED('Product'[UnitCost])) - COALESCE('Sales'[DiscountAmount], 0), __rate))
+		formatString: #,0.00
+
+	measure 'Shipped Net Sales AUD' =
+			CALCULATE(SUMX('Sales', VAR __dt = 'Sales'[ShipDate] VAR __ccy = RELATED('Store'[CurrencyCode]) VAR __rate = MAXX(FILTER('FxRate', 'FxRate'[CurrencyCode] = __ccy && 'FxRate'[EffectiveFrom] <= __dt && 'FxRate'[EffectiveTo] >= __dt), 'FxRate'[RateToAUD]) RETURN FxConvert('Sales'[Quantity] * 'Sales'[UnitPrice] - COALESCE('Sales'[DiscountAmount], 0), __rate)), USERELATIONSHIP('Sales'[ShipDate], 'Date'[Date]))
+		formatString: #,0.00
+
+	measure 'Shipped Gross Margin AUD' =
+			CALCULATE(SUMX('Sales', VAR __dt = 'Sales'[ShipDate] VAR __ccy = RELATED('Store'[CurrencyCode]) VAR __rate = MAXX(FILTER('FxRate', 'FxRate'[CurrencyCode] = __ccy && 'FxRate'[EffectiveFrom] <= __dt && 'FxRate'[EffectiveTo] >= __dt), 'FxRate'[RateToAUD]) RETURN FxConvert('Sales'[Quantity] * ('Sales'[UnitPrice] - RELATED('Product'[UnitCost])) - COALESCE('Sales'[DiscountAmount], 0), __rate)), USERELATIONSHIP('Sales'[ShipDate], 'Date'[Date]))
+		formatString: #,0.00
+
+	measure 'Shipped Gross Margin % AUD' =
+			SafeRatio([Shipped Gross Margin AUD], [Shipped Net Sales AUD])
+		formatString: 0.0%
+
+	measure 'FX Impact on Orders' =
+			VarianceStrict([Order Net Sales AUD], [Net Sales])
+		formatString: #,0.00
+
+	measure 'FX Impact on Shipped' =
+			VarianceStrict([Shipped Net Sales AUD], [Shipped Net Sales])
+		formatString: #,0.00
+
+	measure 'Backlog Cutoff Date' =
+			MAX('Date'[Date])
+		formatString: yyyy-mm-dd
+
+	measure 'Open Backlog Sales' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), CALCULATE([Net Sales], REMOVEFILTERS('Date'), 'Sales'[OrderDate] <= __cut, 'Sales'[ShipDate] > __cut))
+		formatString: #,0.00
+
+	measure 'Open Backlog Sales AUD' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), CALCULATE([Order Net Sales AUD], REMOVEFILTERS('Date'), 'Sales'[OrderDate] <= __cut, 'Sales'[ShipDate] > __cut))
+		formatString: #,0.00
+
+	measure 'Open Backlog Order Count' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), CALCULATE([Order Count], REMOVEFILTERS('Date'), 'Sales'[OrderDate] <= __cut, 'Sales'[ShipDate] > __cut))
+		formatString: #,0
+
+	measure 'Backlog Share of Shipped AUD' =
+			SafeRatio([Open Backlog Sales AUD], [Shipped Net Sales AUD])
+		formatString: 0.0%
+
+	measure 'Latest Snapshot Date' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), CALCULATE(MAX('InventorySnapshot'[SnapshotDate]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45))
+		formatString: yyyy-mm-dd
+
+	measure 'Closing On-Hand Units' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), SUMX(SUMMARIZE(CALCULATETABLE('InventorySnapshot', REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45), 'InventorySnapshot'[ProductKey], 'InventorySnapshot'[StoreKey]), VAR __pk = 'InventorySnapshot'[ProductKey] VAR __sk = 'InventorySnapshot'[StoreKey] VAR __ld = CALCULATE(MAX('InventorySnapshot'[SnapshotDate]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk) RETURN CALCULATE(SUM('InventorySnapshot'[OnHandQty]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] = __ld, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk)))
+		formatString: #,0
+
+	measure 'Closing Inventory Cost Local' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), SUMX(SUMMARIZE(CALCULATETABLE('InventorySnapshot', REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45), 'InventorySnapshot'[ProductKey], 'InventorySnapshot'[StoreKey]), VAR __pk = 'InventorySnapshot'[ProductKey] VAR __sk = 'InventorySnapshot'[StoreKey] VAR __ld = CALCULATE(MAX('InventorySnapshot'[SnapshotDate]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk) RETURN CALCULATE(SUMX('InventorySnapshot', 'InventorySnapshot'[OnHandQty] * 'InventorySnapshot'[UnitSnapshotCost]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] = __ld, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk)))
+		formatString: #,0.00
+
+	measure 'Closing Inventory Cost AUD' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), SUMX(SUMMARIZE(CALCULATETABLE('InventorySnapshot', REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45), 'InventorySnapshot'[ProductKey], 'InventorySnapshot'[StoreKey]), VAR __pk = 'InventorySnapshot'[ProductKey] VAR __sk = 'InventorySnapshot'[StoreKey] VAR __ld = CALCULATE(MAX('InventorySnapshot'[SnapshotDate]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk) RETURN CALCULATE(SUMX('InventorySnapshot', VAR __dt = 'InventorySnapshot'[SnapshotDate] VAR __ccy = RELATED('Store'[CurrencyCode]) VAR __rate = MAXX(FILTER('FxRate', 'FxRate'[CurrencyCode] = __ccy && 'FxRate'[EffectiveFrom] <= __dt && 'FxRate'[EffectiveTo] >= __dt), 'FxRate'[RateToAUD]) RETURN FxConvert('InventorySnapshot'[OnHandQty] * 'InventorySnapshot'[UnitSnapshotCost], __rate)), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] = __ld, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk)))
+		formatString: #,0.00
+
+	measure 'Stockout Pair Count' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), SUMX(SUMMARIZE(CALCULATETABLE('InventorySnapshot', REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45), 'InventorySnapshot'[ProductKey], 'InventorySnapshot'[StoreKey]), VAR __pk = 'InventorySnapshot'[ProductKey] VAR __sk = 'InventorySnapshot'[StoreKey] VAR __ld = CALCULATE(MAX('InventorySnapshot'[SnapshotDate]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk) VAR __q = CALCULATE(SUM('InventorySnapshot'[OnHandQty]), REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] = __ld, 'InventorySnapshot'[ProductKey] = __pk, 'InventorySnapshot'[StoreKey] = __sk) RETURN IF(__q = 0, 1, 0)))
+		formatString: #,0
+
+	measure 'Reported Store Product Pairs' =
+			VAR __cut = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__cut), COUNTROWS(SUMMARIZE(CALCULATETABLE('InventorySnapshot', REMOVEFILTERS('Date'), REMOVEFILTERS('InventorySnapshot'[SnapshotDate]), 'Date'[Date] <= __cut, 'Date'[Date] >= __cut - 45), 'InventorySnapshot'[ProductKey], 'InventorySnapshot'[StoreKey])))
+		formatString: #,0
+
+	measure 'Stockout Rate %' =
+			SafeRatio([Stockout Pair Count], [Reported Store Product Pairs])
+		formatString: 0.0%
+
+	measure 'Average Closing Unit Cost AUD' =
+			SafeRatio([Closing Inventory Cost AUD], [Closing On-Hand Units])
+		formatString: #,0.00
+
+	measure 'Inventory Coverage Ratio' =
+			SafeRatio([Shipped Net Sales AUD], [Closing Inventory Cost AUD])
+		formatString: 0.00
+
+	measure 'Working Capital Net AUD' =
+			VarianceStrict([Shipped Net Sales AUD], [Closing Inventory Cost AUD])
+		formatString: #,0.00
+
+	measure 'Hardware Closing Inventory AUD' =
+			CALCULATE([Closing Inventory Cost AUD], KEEPFILTERS('Subcategory'[Category] = "Hardware"))
+		formatString: #,0.00
+
+	measure 'Accessories Closing Inventory AUD' =
+			CALCULATE([Closing Inventory Cost AUD], KEEPFILTERS('Subcategory'[Category] = "Accessories"))
+		formatString: #,0.00
+
+	measure 'Direct Margin Less Inventory AUD' =
+			VarianceStrict(CALCULATE([Order Gross Margin AUD], KEEPFILTERS('Sales'[Channel] = "Direct")), [Closing Inventory Cost AUD])
+		formatString: #,0.00
+
+	measure 'Inventory to Backlog Ratio' =
+			SafeRatio([Closing Inventory Cost AUD], [Open Backlog Sales AUD])
+		formatString: 0.00
+
+	measure 'Closing Units per Active Store' =
+			SafeRatio([Closing On-Hand Units], [Active Store Count])
+		formatString: #,0.0
+
+	measure 'Is Below Budget Grain' =
+			INT(ISFILTERED('Product') || ISFILTERED('Subcategory'[SubcategoryKey]) || ISFILTERED('Subcategory'[SubcategoryName]) || ISFILTERED('Subcategory'[DefaultMarginFloor]) || ISFILTERED('Store'[StoreKey]) || ISFILTERED('Store'[StoreName]) || ISFILTERED('Store'[CurrencyCode]) || ISFILTERED('Store'[StoreType]) || ISFILTERED('Customer') || ISFILTERED('Segment') || ISFILTERED('BridgeCustomerSegment') || ISFILTERED('Sales'[Channel]))
+		formatString: 0
+
+	measure 'Is Whole Month Selection' =
+			INT(COUNTROWS('Date') = CALCULATE(COUNTROWS('Date'), REMOVEFILTERS('Date'), VALUES('Date'[YearMonth])))
+		formatString: 0
+
+	measure 'Matched Budget Amount' =
+			IF([Is Below Budget Grain] = 0 && [Is Whole Month Selection] = 1, CALCULATE(SUM('Budget'[BudgetAmount]), TREATAS(VALUES('Date'[YearMonth]), 'Budget'[YearMonth]), TREATAS(VALUES('Subcategory'[Category]), 'Budget'[Category]), TREATAS(VALUES('Store'[Region]), 'Budget'[Region])))
+		formatString: #,0.00
+
+	measure 'Budget Variance Local' =
+			VarianceStrict([Physical Net Sales], [Matched Budget Amount])
+		formatString: #,0.00
+
+	measure 'Budget Achievement %' =
+			SafeRatio([Physical Net Sales], [Matched Budget Amount])
+		formatString: 0.0%
+
+	measure 'Budget Variance AUD' =
+			VarianceStrict([Order Net Sales AUD], [Matched Budget Amount])
+		formatString: #,0.00
+
+	measure 'FYTD Matched Budget' =
+			CALCULATE([Matched Budget Amount], DATESYTD('Date'[Date], "6/30"))
+		formatString: #,0.00
+
+	measure 'FYTD Physical Sales' =
+			CALCULATE([Physical Net Sales], DATESYTD('Date'[Date], "6/30"))
+		formatString: #,0.00
+
+	measure 'FYTD Budget Variance' =
+			VarianceStrict([FYTD Physical Sales], [FYTD Matched Budget])
+		formatString: #,0.00
+
+	measure 'FYTD Budget Achievement %' =
+			SafeRatio([FYTD Physical Sales], [FYTD Matched Budget])
+		formatString: 0.0%
+
+	measure 'Hardware Budget Amount' =
+			CALCULATE([Matched Budget Amount], KEEPFILTERS('Subcategory'[Category] = "Hardware"))
+		formatString: #,0.00
+
+	measure 'Services Budget Amount' =
+			CALCULATE([Matched Budget Amount], KEEPFILTERS('Subcategory'[Category] = "Services"))
+		formatString: #,0.00
+
+	measure 'Budget Coverage Share %' =
+			SafeRatio([Matched Budget Amount], CALCULATE([Matched Budget Amount], ALLSELECTED('Store'[Region])))
+		formatString: 0.0%
+
+	measure 'Segment Weight Here' =
+			SUM('BridgeCustomerSegment'[AllocationPct])
+		formatString: 0.00
+
+	measure 'Segment Weight Outer' =
+			CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), ALLSELECTED('Segment'[SegmentName]))
+		formatString: 0.00
+
+	measure 'Allocated Segment Sales' =
+			VAR __outer = ALLSELECTED('Segment'[SegmentName])
+			RETURN SUMX(VALUES('Customer'[CustomerKey]), VAR __wh = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct])) VAR __wo = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), __outer) RETURN AllocShare([Net Sales], __wh, __wo))
+		formatString: #,0.00
+
+	measure 'Allocated Segment Sales AUD' =
+			VAR __outer = ALLSELECTED('Segment'[SegmentName])
+			RETURN SUMX(VALUES('Customer'[CustomerKey]), VAR __wh = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct])) VAR __wo = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), __outer) RETURN AllocShare([Order Net Sales AUD], __wh, __wo))
+		formatString: #,0.00
+
+	measure 'Allocated Direct Segment Sales' =
+			VAR __outer = ALLSELECTED('Segment'[SegmentName])
+			RETURN SUMX(VALUES('Customer'[CustomerKey]), VAR __wh = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct])) VAR __wo = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), __outer) RETURN AllocShare([Direct Net Sales], __wh, __wo))
+		formatString: #,0.00
+
+	measure 'Allocated Segment Margin AUD' =
+			VAR __outer = ALLSELECTED('Segment'[SegmentName])
+			RETURN SUMX(VALUES('Customer'[CustomerKey]), VAR __wh = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct])) VAR __wo = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), __outer) RETURN AllocShare([Order Gross Margin AUD], __wh, __wo))
+		formatString: #,0.00
+
+	measure 'Allocated Segment Margin %' =
+			SafeRatio([Allocated Segment Margin AUD], [Allocated Segment Sales AUD])
+		formatString: 0.0%
+
+	measure 'Allocated Segment Share of Outer' =
+			VAR __outer = ALLSELECTED('Segment'[SegmentName])
+			VAR __num = [Allocated Segment Sales AUD]
+			VAR __den = SUMX(VALUES('Customer'[CustomerKey]), VAR __wo = CALCULATE(SUM('BridgeCustomerSegment'[AllocationPct]), __outer) RETURN IF(__wo > 0, [Order Net Sales AUD]))
+			RETURN SafeRatio(__num, __den)
+		formatString: 0.0%
+
+	measure 'Expected Floor Margin' =
+			SUMX(SUMMARIZE(ALLNOBLANKROW('Product'), 'Subcategory'[SubcategoryKey], 'Subcategory'[DefaultMarginFloor]), [Physical Net Sales] * 'Subcategory'[DefaultMarginFloor])
+		formatString: #,0.00
+
+	measure 'Excess Margin Over Floor' =
+			MarginGap([Physical Gross Margin], [Physical Net Sales], SafeRatio([Expected Floor Margin], [Physical Net Sales]))
+		formatString: #,0.00
+
+	measure 'Excess Margin Share of Outer Region' =
+			SafeRatio([Excess Margin Over Floor], CALCULATE([Physical Net Sales], ALLSELECTED('Store')))
+		formatString: 0.0%
+
+	measure 'FYTD Net Sales' =
+			CALCULATE([Net Sales], DATESYTD('Date'[Date], "6/30"))
+		formatString: #,0.00
+
+	measure 'PY Net Sales' =
+			CALCULATE([Net Sales], SAMEPERIODLASTYEAR('Date'[Date]))
+		formatString: #,0.00
+
+	measure 'YoY Net Sales Delta' =
+			VarianceStrict([Net Sales], [PY Net Sales])
+		formatString: #,0.00
+
+	measure 'YoY Net Sales %' =
+			SafeRatio([YoY Net Sales Delta], [PY Net Sales])
+		formatString: 0.0%
+
+	measure 'FYTD Gross Margin AUD' =
+			CALCULATE([Order Gross Margin AUD], DATESYTD('Date'[Date], "6/30"))
+		formatString: #,0.00
+
+	measure 'PY Gross Margin AUD' =
+			CALCULATE([Order Gross Margin AUD], SAMEPERIODLASTYEAR('Date'[Date]))
+		formatString: #,0.00
+
+	measure 'YoY Gross Margin AUD %' =
+			SafeRatio(VarianceStrict([Order Gross Margin AUD], [PY Gross Margin AUD]), [PY Gross Margin AUD])
+		formatString: 0.0%
+
+	measure 'Rolling 90D Net Sales' =
+			VAR __end = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__end), CALCULATE([Net Sales], DATESINPERIOD('Date'[Date], __end, -90, DAY)))
+		formatString: #,0.00
+
+	measure 'Rolling 90D Physical Sales' =
+			VAR __end = [Backlog Cutoff Date]
+			RETURN IF(NOT ISBLANK(__end), CALCULATE([Physical Net Sales], DATESINPERIOD('Date'[Date], __end, -90, DAY)))
+		formatString: #,0.00
+
+	measure 'Executive Margin Efficiency' =
+			SafeRatio([Excess Margin Over Floor], [Physical Gross Margin])
+		formatString: 0.0%
+
+	measure 'Board Working Capital Index' =
+			SafeRatio([Working Capital Net AUD], [Order Net Sales AUD])
+		formatString: 0.0%
+
+	partition 'Sales' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			    GENERATESERIES(1, 50000, 1),
+			    "SalesOrderKey", INT(([Value] - 1) / 2) + 100001,
+			    "OrderDate", DATE(2024, 7, 1) + MOD((INT(([Value] - 1) / 2) * 37 + 0), 718),
+			    "ShipDate", DATE(2024, 7, 1) + MOD((INT(([Value] - 1) / 2) * 37 + 0), 718) + MOD([Value] + 0, 9) + 2,
+			    "ProductKey", IF(MOD([Value], 500) = 0, 999, MOD([Value] * 7 + 0, 24) + 1),
+			    "StoreKey", MOD(INT(([Value] - 1) / 2) * 5 + 0, 8) + 1,
+			    "CustomerKey", MOD(INT(([Value] - 1) / 2) * 13 + 0, 120) + 1,
+			    "Quantity", IF(MOD([Value], 100) = 0, 0, MOD([Value] * 11 + 0, 12) + 1),
+			    "UnitPrice",
+			        VAR pk = IF(MOD([Value], 500) = 0, 12, MOD([Value] * 7 + 0, 24) + 1)
+			        RETURN CONVERT(95 + MOD(pk * 73 + 0, 650) * 1.55, DOUBLE),
+			    "DiscountAmount",
+			        IF(
+			            MOD([Value], 100) = 0,
+			            0.0,
+			            IF(MOD([Value], 5) < 2, BLANK(), CONVERT(MOD([Value] * 19 + 0, 85) + 5, DOUBLE))
+			        ),
+			    "Channel", IF(MOD([Value] + 0, 3) = 0, "Partner", "Direct")
+			)

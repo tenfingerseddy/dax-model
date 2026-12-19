@@ -1,0 +1,29 @@
+table 'Customer'
+
+	column 'CustomerKey'
+		dataType: int64
+		isKey
+		sourceColumn: [CustomerKey]
+
+	column 'CustomerName'
+		dataType: string
+		sourceColumn: [CustomerName]
+
+	column 'Tier'
+		dataType: string
+		sourceColumn: [Tier]
+
+	column 'HomeRegion'
+		dataType: string
+		sourceColumn: [HomeRegion]
+
+	partition 'Customer' = calculated
+		mode: import
+		source =
+			SELECTCOLUMNS(
+			    GENERATESERIES(1, 120, 1),
+			    "CustomerKey", [Value],
+			    "CustomerName", "Account " & FORMAT([Value], "000"),
+			    "Tier", SWITCH(MOD([Value], 3), 0, "Enterprise", 1, "SMB", "Retail"),
+			    "HomeRegion", SWITCH(MOD([Value], 4), 0, "NSW", 1, "VIC", 2, "QLD", "NZ")
+			)
