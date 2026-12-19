@@ -101,9 +101,9 @@ python3 benchmarks/hard/build_model_v2.py --out benchmarks/hard/model_v2 --seed 
 fab import "<YourWorkspace>.Workspace/dax-bench-hard-v2.SemanticModel" -i benchmarks/hard/model_v2 -f
 
 # 3. Run any live OpenAI-compatible model directly through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3
+#    (--schema is auto-detected from the suite JSON)
 python3 -m dax_eval.hard_runner \
   --suite benchmarks/hard/dax_bench_hard_v2.json \
-  --schema benchmarks/hard/canonical_schema_v2.md \
   --mode live \
   --base-url http://127.0.0.1:8080 \
   --model dax-model \
@@ -112,7 +112,10 @@ python3 -m dax_eval.hard_runner \
   --syntax-checker-server "dax-parse-jsonl" \
   --out hard_v2_run.json
 
-# 4. Submit your live DAX-Bench Hard v2 result directly to LEADERBOARD.md
+# 4. Compare two DAX-Bench Hard runs head-to-head (Pass@1, 95% Wilson CI, Gate 1/2/3, tiers, fixed/regressed IDs)
+python3 -m dax_eval.compare hard_v2_base.json hard_v2_run.json
+
+# 5. Submit your live DAX-Bench Hard v2 result directly to LEADERBOARD.md
 python3 -m dax_eval.leaderboard submit hard_v2_run.json --id my-dax-model ... --write-leaderboard
 ```
 

@@ -12,11 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks" / "
 from build_model import build_tmdl_model  # noqa: E402
 from build_model_v2 import build_tmdl_model_v2  # noqa: E402
 from enterprise_catalog import ENTERPRISE_FUNCTIONS, ENTERPRISE_MEASURES  # noqa: E402
+from dax_eval.compare import compare_runs, format_markdown  # noqa: E402
 from dax_eval.hard_runner import (  # noqa: E402
     DEFAULT_HARD_SUITE,
     DEFAULT_SCHEMA_MD,
+    DEFAULT_SCHEMA_V2_MD,
     compare_tables,
     grade_hard_item,
+    resolve_schema_path,
     run_hard_live,
     wilson_ci_95,
 )
@@ -364,3 +367,145 @@ def test_grade_hard_v2_patch_measures_with_udfs_author_query_and_perf_gate() -> 
     assert v2_entry["scores"]["dax_bench_hard_v2_total"] == 18
     assert v2_entry["scores"]["dax_bench_hard_v1_passed"] is None
     assert validate_entry(v2_entry, expected_slug="v2-test-model") == []
+
+
+def test_resolve_schema_path_auto_detects_v2_and_v1(tmp_path: Path) -> None:
+    v2_path = DEFAULT_HARD_SUITE.parent / "dax_bench_hard_v2.json"
+    v2_suite = json.loads(v2_path.read_text(encoding="utf-8"))
+    v1_suite = json.loads(DEFAULT_HARD_SUITE.read_text(encoding="utf-8"))
+
+    assert resolve_schema_path(v2_suite, v2_path) == DEFAULT_SCHEMA_V2_MD
+    assert resolve_schema_path(v1_suite, DEFAULT_HARD_SUITE) == DEFAULT_SCHEMA_MD
+
+    custom = tmp_path / "custom_schema.md"
+    custom.write_text("# custom", encoding="utf-8")
+    assert resolve_schema_path(v2_suite, v2_path, explicit_schema=custom) == custom
+
+
+def test_run_hard_live_udf_only_patch_and_syntax_repair(tmp_path: Path) -> None:
+    udf_item = {
+        "id": "V2-UDF-REPAIR",
+        "family": "enterprise_100m_repo_debug",
+        "tier": "frontier@2026-12",
+        "expect_action": "patch_measures",
+        "prompt": "Fix the FxConvert UDF.",
+        "baseline_functions": {"FxConvert": "(amount : NUMERIC VAL) => amount"},
+        "baseline_measures": {"Net Sales AUD": "FxConvert([Net Sales])"},
+        "query_slices": [],
+    }
+    state = {"calls": 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            req_body = json.loads(self.rfile.read(length).decode("utf-8"))
+            state["calls"] += 1
+            if state["calls"] == 1:
+                content = json.dumps(
+                    {
+                        "action": "patch_measures",
+                        "dax": None,
+                        "measures": None,
+                        "functions": {"FxConvert": "(amount : NUMERIC VAL => amount * 1.0"},
+                        "why": "broken paren in UDF",
+                    }
+                )
+            else:
+                assert "unbalanced_parens" in req_body["messages"][-1]["content"]
+                content = json.dumps(
+                    {
+                        "action": "patch_measures",
+                        "dax": None,
+                        "measures": None,
+                        "functions": {"FxConvert": "(amount : NUMERIC VAL) => amount * 1.0"},
+                        "why": "fixed UDF",
+                    }
+                )
+            body = json.dumps(
+                {
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"completion_tokens": 32},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    ckpt = tmp_path / "udf_ckpt.json"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        res = run_hard_live(
+            [udf_item],
+            schema_text=DEFAULT_SCHEMA_V2_MD.read_text(encoding="utf-8"),
+            base_url=f"http://127.0.0.1:{port}",
+            model="test-udf-live",
+            suite_name="dax_bench_hard_v2",
+            self_repair=1,
+            run_engine=False,
+            checkpoint_path=ckpt,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert state["calls"] == 2
+    assert res["passed"] == 1
+    assert res["records"][0]["rounds"] == 2
+    assert res["records"][0]["functions"]["FxConvert"] == "(amount : NUMERIC VAL) => amount * 1.0"
+    saved = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert saved["records"][0]["functions"]["FxConvert"] == "(amount : NUMERIC VAL) => amount * 1.0"
+
+
+def test_compare_hard_runs_with_gates_tiers_and_ci() -> None:
+    base = {
+        "mode": "hard_grade",
+        "suite": "dax_bench_hard_v2",
+        "model": "model-a",
+        "items_total": 3,
+        "passed": 1,
+        "pass_rate": 0.3333,
+        "gate1_rate": 1.0,
+        "gate2_rate": 0.6667,
+        "gate3_rate": 0.3333,
+        "median_engine_ms": 2100.0,
+        "records": [
+            {"id": "T1", "family": "repo_debug", "tier": "open_weight_hard@2026-12", "passed": True},
+            {"id": "T2", "family": "perf_50k", "tier": "hard@2026-12", "passed": False},
+            {"id": "T3", "family": "perf_50k", "tier": "frontier@2026-12", "passed": False},
+        ],
+    }
+    cand = {
+        "mode": "hard_grade",
+        "suite": "dax_bench_hard_v2",
+        "model": "model-b",
+        "items_total": 3,
+        "passed": 2,
+        "pass_rate": 0.6667,
+        "gate1_rate": 1.0,
+        "gate2_rate": 1.0,
+        "gate3_rate": 0.6667,
+        "median_engine_ms": 1950.0,
+        "records": [
+            {"id": "T1", "family": "repo_debug", "tier": "open_weight_hard@2026-12", "passed": False},
+            {"id": "T2", "family": "perf_50k", "tier": "hard@2026-12", "passed": True},
+            {"id": "T3", "family": "perf_50k", "tier": "frontier@2026-12", "passed": True},
+        ],
+    }
+    diff = compare_runs(base, cand)
+    assert diff["kind"] == "hard"
+    assert diff["fixed"] == ["T2", "T3"]
+    assert diff["regressed"] == ["T1"]
+    assert diff["pass_rate_delta_pp"] == 33.34
+    assert diff["by_tier"]["frontier@2026-12"]["cand_passed"] == 1
+    md = format_markdown(diff)
+    assert "dax_bench_hard_v2" in md
+    assert "95% CI" in md
+    assert "Fixed IDs: T2, T3" in md
+    assert "Regressed IDs: T1" in md

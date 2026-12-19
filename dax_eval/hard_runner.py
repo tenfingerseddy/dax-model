@@ -48,24 +48,46 @@ from dax_eval.parser_bridge import (
 )
 from dax_eval.runner import _chat_completion_with_usage
 
-HARD_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "hard"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HARD_DIR = REPO_ROOT / "benchmarks" / "hard"
 DEFAULT_HARD_SUITE = HARD_DIR / "dax_bench_hard_v1.json"
 DEFAULT_SCHEMA_MD = HARD_DIR / "canonical_schema.md"
+DEFAULT_SCHEMA_V2_MD = HARD_DIR / "canonical_schema_v2.md"
 
 HARD_SYSTEM_PROMPT = (
     "You are an expert Microsoft Fabric and Power BI DAX engineer. "
     "Reply with ONE valid JSON object only (no markdown fences, no prose outside JSON) with keys: "
-    '{"action": "...", "dax": "..." or null, "measures": {...} or null, "why": "short reason"}. '
+    '{"action": "...", "dax": "..." or null, "measures": {...} or null, "functions": {...} or null, "why": "short reason"}. '
     "Allowed actions: "
     "'author' (write a single DAX measure body in 'dax'), "
     "'fix' (fix a buggy single measure body in 'dax'), "
     "'optimize' or 'optimize_perf' (rewrite a slow single measure body in 'dax' to be fast and exact), "
     "'patch_measures' (fix one or more measures and/or DAX UDFs in a broken semantic model; put ONLY changed {measure_name: expr} pairs in 'measures', optional changed {func_name: '(params) => body'} pairs in 'functions', and set 'dax' to null), "
     "'author_query' (write a complete DEFINE ... EVALUATE ... DAX query in 'dax'), "
-    "'keep_baseline' (leave an already-correct baseline untouched; set 'dax' and 'measures' to null), "
-    "'abstain_missing_schema' (the requirement cannot be satisfied from the schema without inventing columns or forbidden workarounds; set 'dax' and 'measures' to null). "
+    "'keep_baseline' (leave an already-correct baseline untouched; set 'dax', 'measures', and 'functions' to null), "
+    "'abstain_missing_schema' (the requirement cannot be satisfied from the schema without inventing columns or forbidden workarounds; set 'dax', 'measures', and 'functions' to null). "
     "For measure actions never include a 'Measure =' header or EVALUATE/DEFINE. Never use IFERROR or ISERROR."
 )
+
+
+def resolve_schema_path(suite: dict[str, Any], suite_path: Path, explicit_schema: Path | None = None) -> Path:
+    """Resolve the matching canonical schema Markdown for a v1 or v2 hard suite."""
+    if explicit_schema is not None:
+        return explicit_schema
+    declared = suite.get("schema")
+    if isinstance(declared, str) and declared.strip():
+        cand = Path(declared)
+        if not cand.is_absolute():
+            for base in (REPO_ROOT, suite_path.parent):
+                resolved = base / cand
+                if resolved.is_file():
+                    return resolved
+        elif cand.is_file():
+            return cand
+    suite_name = str(suite.get("suite") or suite_path.stem).lower()
+    if "v2" in suite_name and DEFAULT_SCHEMA_V2_MD.is_file():
+        return DEFAULT_SCHEMA_V2_MD
+    return DEFAULT_SCHEMA_MD
 
 
 def wilson_ci_95(passed: int, total: int) -> tuple[float, float]:
@@ -419,13 +441,16 @@ def _syntax_only_repair_issues(
     dax: str | None,
     measures: dict[str, str] | None,
     external_syntax_fn: ExternalSyntaxFn | None,
+    functions: dict[str, str] | None = None,
 ) -> list[str]:
     """SPEC Section 7: repair turns may show ONLY Gate 1 syntax/parser diagnostics, never engine results."""
     issues: list[str] = []
     if action == "patch_measures":
-        if not measures:
-            return ["patch_measures requires a non-empty 'measures' object mapping measure names to DAX expressions."]
-        for mname, mexpr in measures.items():
+        if not measures and not functions:
+            return [
+                "patch_measures requires a non-empty 'measures' and/or 'functions' object mapping names to DAX expressions."
+            ]
+        for mname, mexpr in (measures or {}).items():
             ok, errs = check_dax_safety(mexpr)
             if not ok:
                 issues.extend(f"{mname} syntax: {e}" for e in errs)
@@ -433,6 +458,33 @@ def _syntax_only_repair_issues(
                 p_ok, p_diags = external_syntax_fn(mexpr)
                 if not p_ok:
                     issues.extend(f"{mname} dax-parser: {d}" for d in p_diags)
+        for fname, fbody in (functions or {}).items():
+            clean_f = str(fbody).strip()
+            if not clean_f:
+                issues.append(f"{fname} syntax: empty_function_body")
+                continue
+            cleaned_f = strip_dax_comments_and_strings(clean_f)
+            for op, cl, name in (("(", ")", "parens"), ("[", "]", "brackets"), ("{", "}", "braces")):
+                depth = 0
+                for ch in cleaned_f:
+                    if ch == op:
+                        depth += 1
+                    elif ch == cl:
+                        depth -= 1
+                        if depth < 0:
+                            issues.append(f"{fname} syntax: unbalanced_{name}")
+                            break
+                if depth > 0:
+                    issues.append(f"{fname} syntax: unbalanced_{name}")
+            if external_syntax_fn is not None:
+                probe_q = (
+                    f"DEFINE\nFUNCTION {fname} = {clean_f}\nEVALUATE ROW(\"x\", 1)"
+                    if not clean_f.upper().startswith("FUNCTION ")
+                    else f"DEFINE\n{clean_f}\nEVALUATE ROW(\"x\", 1)"
+                )
+                p_ok, p_diags = external_syntax_fn(probe_q)
+                if not p_ok:
+                    issues.extend(f"{fname} dax-parser: {d}" for d in p_diags)
         return issues
 
     if not dax:
@@ -931,7 +983,7 @@ def run_hard_live(
         total_ms = 0.0
         total_tokens = 0
         rounds = 0
-        action, dax, measures, why = "parse_error", None, None, ""
+        action, dax, measures, functions, why = "parse_error", None, None, None, ""
 
         for attempt in range(max(0, self_repair) + 1):
             rounds = attempt + 1
@@ -954,7 +1006,9 @@ def run_hard_live(
             if action == "parse_error":
                 issues = ["Return one valid JSON object with action, dax/measures/functions, and why."]
             else:
-                issues = _syntax_only_repair_issues(action, dax, measures, external_syntax_fn)
+                issues = _syntax_only_repair_issues(
+                    action, dax, measures, external_syntax_fn, functions=functions
+                )
 
             if not issues:
                 break
@@ -986,6 +1040,8 @@ def run_hard_live(
         res["dax"] = dax
         if measures is not None:
             res["measures"] = measures
+        if functions is not None:
+            res["functions"] = functions
         res["why"] = why
         return res
 
@@ -1096,7 +1152,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="3-Gate execution and live runner for DAX-Bench Hard (v1 and v2).")
     ap.add_argument("--mode", choices=["materialize", "oracle", "grade", "live"], default="oracle")
     ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
-    ap.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA_MD)
+    ap.add_argument(
+        "--schema",
+        type=Path,
+        default=None,
+        help="Canonical schema Markdown (auto-detected from suite JSON when omitted)",
+    )
     ap.add_argument("--workspace-id", default=os.environ.get("DAX_HARD_WORKSPACE_ID"))
     ap.add_argument("--dataset-id", default=os.environ.get("DAX_HARD_DATASET_ID"))
     ap.add_argument("--access-token", default=os.environ.get("POWERBI_ACCESS_TOKEN"))
@@ -1225,7 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if (passed == n and len(base_survivors) == 0) else 1
 
         if args.mode == "live":
-            schema_text = args.schema.read_text(encoding="utf-8")
+            schema_path = resolve_schema_path(suite, args.suite, args.schema)
+            schema_text = schema_path.read_text(encoding="utf-8")
             summary = run_hard_live(
                 items,
                 schema_text=schema_text,
