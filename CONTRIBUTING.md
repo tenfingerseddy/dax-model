@@ -48,6 +48,32 @@ python3 -m dax_eval.leaderboard submit my-dax-7b-run.json \
 
 This creates `leaderboard/entries/my-dax-7b-q4km.json` and updates [LEADERBOARD.md](LEADERBOARD.md) automatically.
 
+Running multiple suites on the same model? Pass `--merge` when adding `DAX-Bench Hard v1` or `v2` results so your existing `dax-bench-100` scores stay intact:
+
+```bash
+python3 -m dax_eval.leaderboard submit hard_v2_run.json \
+  --id my-dax-7b-q4km \
+  --model-name "My DAX 7B" \
+  --model-url "https://huggingface.co/your-handle/my-dax-7b" \
+  --base-model "Qwen/Qwen2.5-7B-Instruct" \
+  --artifact-type standalone \
+  --params-total-b 7 \
+  --quant "Q4_K_M" \
+  --license "Apache-2.0" \
+  --hardware "Apple M3 16 GB" \
+  --runtime "llama.cpp" \
+  --contributor "@your-github-handle" \
+  --reproduce-cmd "python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode live --out hard_v2_run.json" \
+  --merge --write-leaderboard
+```
+
+Evaluating an offline, batch, or external API model? Export a leak-free blind prompt pack first, collect predictions, then grade live:
+
+```bash
+python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode export-prompts --out blind_prompts_v2.json
+python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode grade --predictions preds.json --workspace-id <WS> --dataset-id <DS> --out hard_v2_run.json
+```
+
 ### 3. Validate locally and open a pull request
 
 ```bash

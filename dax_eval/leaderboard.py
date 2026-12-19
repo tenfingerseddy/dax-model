@@ -439,6 +439,30 @@ def build_entry_from_run(
     return entry
 
 
+def merge_entry_scores(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge newly evaluated suite scores into an existing leaderboard entry without clobbering other suites."""
+    merged = dict(existing)
+    for meta_key in ("model_name", "model_url", "base_model", "quant", "license", "hardware", "runtime", "contributor", "reproduce_cmd", "date", "benchmark_suite"):
+        if incoming.get(meta_key):
+            merged[meta_key] = incoming[meta_key]
+    for opt_key in ("sha256", "notes"):
+        if incoming.get(opt_key):
+            merged[opt_key] = incoming[opt_key]
+
+    old_scores = dict(existing.get("scores") or {})
+    new_scores = dict(incoming.get("scores") or {})
+    combined_scores = dict(old_scores)
+    for k, v in new_scores.items():
+        if v is None:
+            combined_scores.setdefault(k, None)
+        elif k in ("parser_verified", "engine_verified"):
+            combined_scores[k] = bool(old_scores.get(k)) or bool(v)
+        else:
+            combined_scores[k] = v
+    merged["scores"] = combined_scores
+    return merged
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Validate, render, or submit entries to the Open DAX Model Leaderboard.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -473,6 +497,11 @@ def main(argv: list[str] | None = None) -> int:
     p_sub.add_argument("--sha256", default=None)
     p_sub.add_argument("--notes", default="")
     p_sub.add_argument("--entries-dir", type=Path, default=DEFAULT_ENTRIES_DIR)
+    p_sub.add_argument(
+        "--merge",
+        action="store_true",
+        help="Merge new suite scores into an existing leaderboard/entries/<id>.json instead of overwriting it.",
+    )
     p_sub.add_argument("--write-leaderboard", action="store_true", help="Also regenerate LEADERBOARD.md after saving.")
 
     args = ap.parse_args(argv)
@@ -525,12 +554,15 @@ def main(argv: list[str] | None = None) -> int:
         sha256=args.sha256,
         notes=args.notes,
     )
+    out_path = args.entries_dir / f"{args.entry_id}.json"
+    if args.merge and out_path.is_file():
+        existing = json.loads(out_path.read_text(encoding="utf-8"))
+        entry = merge_entry_scores(existing, entry)
     errors = validate_entry(entry, expected_slug=args.entry_id)
     if errors:
         print(json.dumps({"ok": False, "errors": errors}))
         return 1
     args.entries_dir.mkdir(parents=True, exist_ok=True)
-    out_path = args.entries_dir / f"{args.entry_id}.json"
     out_path.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
     if args.write_leaderboard:
         all_entries, load_errs = load_entries(args.entries_dir)

@@ -1148,9 +1148,51 @@ def materialize_gold_expected(
     return suite, errors
 
 
+FORBIDDEN_BLIND_EXPORT_KEYS = (
+    "gold_dax",
+    "gold_measures",
+    "gold_functions",
+    "expect_action",
+    "query_slices",
+    "expected_rows",
+    "why_frontier_models_fail",
+    "forbidden_perf_patterns",
+    "perf_slice",
+    "gold_dax_crosscheck",
+)
+
+
+def export_blind_prompts(suite: dict[str, Any], schema_text: str) -> dict[str, Any]:
+    """Export a strictly leak-free blind prompt pack for offline or batch model evaluation."""
+    blind_items: list[dict[str, Any]] = []
+    for it in suite["items"]:
+        rec: dict[str, Any] = {
+            "id": it["id"],
+            "prompt": it["prompt"],
+        }
+        for safe_key in ("title", "measure_name", "measure_table", "baseline_dax", "baseline_measures", "baseline_functions"):
+            if it.get(safe_key):
+                rec[safe_key] = it[safe_key]
+        blind_items.append(rec)
+
+    payload = {
+        "suite": f"{suite.get('suite', 'dax_bench_hard')}_blind",
+        "version": suite.get("version", "1.0.0"),
+        "count": len(blind_items),
+        "system_prompt": HARD_SYSTEM_PROMPT,
+        "schema_markdown": schema_text,
+        "items": blind_items,
+    }
+    serialized = json.dumps(payload)
+    for bad_key in FORBIDDEN_BLIND_EXPORT_KEYS:
+        if f'"{bad_key}"' in serialized:
+            raise ValueError(f"Blind export leak check failed: found forbidden key '{bad_key}'")
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="3-Gate execution and live runner for DAX-Bench Hard (v1 and v2).")
-    ap.add_argument("--mode", choices=["materialize", "oracle", "grade", "live"], default="oracle")
+    ap.add_argument("--mode", choices=["materialize", "oracle", "grade", "live", "export-prompts"], default="oracle")
     ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
     ap.add_argument(
         "--schema",
@@ -1196,6 +1238,17 @@ def main(argv: list[str] | None = None) -> int:
         syntax_label = args.syntax_checker_cmd
 
     try:
+        if args.mode == "export-prompts":
+            schema_path = resolve_schema_path(suite, args.suite, args.schema)
+            schema_text = schema_path.read_text(encoding="utf-8")
+            pack = export_blind_prompts({"suite": suite_name, "version": suite.get("version", "1.0.0"), "items": items}, schema_text)
+            if args.out:
+                args.out.write_text(json.dumps(pack, indent=2) + "\n", encoding="utf-8")
+                print(json.dumps({"ok": True, "mode": "export-prompts", "suite": pack["suite"], "count": pack["count"], "schema": str(schema_path), "out": str(args.out)}))
+            else:
+                print(json.dumps(pack, indent=2))
+            return 0
+
         if args.mode == "materialize":
             if not args.workspace_id or not args.dataset_id:
                 raise SystemExit("--workspace-id and --dataset-id are required for --mode materialize")

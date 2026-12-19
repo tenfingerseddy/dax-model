@@ -17,13 +17,15 @@ from dax_eval.hard_runner import (  # noqa: E402
     DEFAULT_HARD_SUITE,
     DEFAULT_SCHEMA_MD,
     DEFAULT_SCHEMA_V2_MD,
+    FORBIDDEN_BLIND_EXPORT_KEYS,
     compare_tables,
+    export_blind_prompts,
     grade_hard_item,
     resolve_schema_path,
     run_hard_live,
     wilson_ci_95,
 )
-from dax_eval.leaderboard import build_entry_from_run, validate_entry  # noqa: E402
+from dax_eval.leaderboard import build_entry_from_run, main as leaderboard_main, merge_entry_scores, validate_entry  # noqa: E402
 
 
 def test_compare_tables_preserves_blank_vs_zero_and_tolerance() -> None:
@@ -509,3 +511,112 @@ def test_compare_hard_runs_with_gates_tiers_and_ci() -> None:
     assert "95% CI" in md
     assert "Fixed IDs: T2, T3" in md
     assert "Regressed IDs: T1" in md
+
+
+def test_build_tmdl_model_v2_parametric_seed_mutates_data_and_preserves_structure(tmp_path: Path) -> None:
+    m0 = build_tmdl_model_v2(tmp_path / "v2_seed0", seed=0)
+    m7 = build_tmdl_model_v2(tmp_path / "v2_seed7", seed=7)
+
+    for tbl in ("Sales.tmdl", "FxRate.tmdl", "BridgeCustomerSegment.tmdl", "Product.tmdl", "Budget.tmdl", "InventorySnapshot.tmdl"):
+        t0 = (m0 / "definition" / "tables" / tbl).read_text(encoding="utf-8")
+        t7 = (m7 / "definition" / "tables" / tbl).read_text(encoding="utf-8")
+        assert t0 != t7, f"{tbl} did not mutate between seed 0 and seed 7"
+
+    # Both seeds keep exact 100 measures, 6 UDFs, 3 Calc Groups, and compat 1702
+    assert (m7 / "definition" / "tables" / "Sales.tmdl").read_text(encoding="utf-8").count("\n\tmeasure '") == 100
+    assert "compatibilityLevel: 1702" in (m7 / "definition" / "database.tmdl").read_text(encoding="utf-8")
+    assert (m0 / "definition" / "functions.tmdl").read_text(encoding="utf-8") == (m7 / "definition" / "functions.tmdl").read_text(encoding="utf-8")
+
+
+def test_export_blind_prompts_has_zero_leaks_for_v1_and_v2() -> None:
+    v1_suite = json.loads(DEFAULT_HARD_SUITE.read_text(encoding="utf-8"))
+    v2_path = DEFAULT_HARD_SUITE.parent / "dax_bench_hard_v2.json"
+    v2_suite = json.loads(v2_path.read_text(encoding="utf-8"))
+
+    for suite, schema_path, expected_count in (
+        (v1_suite, DEFAULT_SCHEMA_MD, 24),
+        (v2_suite, DEFAULT_SCHEMA_V2_MD, 18),
+    ):
+        pack = export_blind_prompts(suite, schema_path.read_text(encoding="utf-8"))
+        assert pack["count"] == expected_count
+        assert len(pack["items"]) == expected_count
+        raw = json.dumps(pack)
+        for bad_key in FORBIDDEN_BLIND_EXPORT_KEYS:
+            assert f'"{bad_key}"' not in raw
+
+
+def test_leaderboard_submit_merge_preserves_multi_suite_scores(tmp_path: Path) -> None:
+    entries_dir = tmp_path / "entries"
+    run_100 = tmp_path / "run_100.json"
+    run_100.write_text(
+        json.dumps(
+            {
+                "mode": "live",
+                "items_total": 100,
+                "self_repair": 0,
+                "live_pass_rate": 0.84,
+                "live_syntax_rate": 0.99,
+                "live_schema_ok_rate": 0.97,
+                "live_zero_iferror_rate": 1.0,
+                "live_median_latency_ms": 620.5,
+                "live_tok_per_sec": 19.2,
+                "syntax_checker_cmd": "dax-parse-jsonl",
+                "by_category": {"time_intel_au_fy": {"total": 6, "passed": 5}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    run_v2 = tmp_path / "run_v2.json"
+    run_v2.write_text(
+        json.dumps(
+            {
+                "mode": "hard_live",
+                "suite": "dax_bench_hard_v2",
+                "items_total": 18,
+                "passed": 15,
+                "gate1_rate": 1.0,
+                "gate2_rate": 0.8889,
+                "gate3_rate": 0.8333,
+                "false_fix_rate": 0.0,
+                "false_answer_rate": 0.0,
+                "median_model_ms": 1850.0,
+                "engine_verified": True,
+                "syntax_checker_cmd": "dax-parse-jsonl",
+                "by_family": {"enterprise_100m_repo_debug": {"total": 3, "passed": 3}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    common = [
+        "--id", "multi-suite-7b",
+        "--model-name", "Multi Suite 7B",
+        "--model-url", "https://huggingface.co/example/multi-suite-7b",
+        "--base-model", "Qwen/Qwen3-8B",
+        "--artifact-type", "standalone",
+        "--params-total-b", "7",
+        "--quant", "Q4_K_M",
+        "--license", "Apache-2.0",
+        "--hardware", "RTX 4090",
+        "--runtime", "llama.cpp",
+        "--contributor", "@example",
+        "--reproduce-cmd", "dax-eval --mode live",
+        "--entries-dir", str(entries_dir),
+    ]
+    assert leaderboard_main(["submit", str(run_100), *common]) == 0
+    assert leaderboard_main(["submit", str(run_v2), *common, "--merge"]) == 0
+
+    merged = json.loads((entries_dir / "multi-suite-7b.json").read_text(encoding="utf-8"))
+    assert merged["scores"]["dax_bench_100_pass_at_1"] == 84.0
+    assert merged["scores"]["dax_bench_hard_v2_passed"] == 15
+    assert merged["scores"]["dax_bench_hard_v2_total"] == 18
+    assert merged["scores"]["engine_verified"] is True
+    assert merged["scores"]["parser_verified"] is True
+    assert validate_entry(merged, expected_slug="multi-suite-7b") == []
+
+    # Direct helper check: merging a non-engine run keeps engine_verified=True
+    e2 = merge_entry_scores(merged, {"scores": {"engine_verified": False, "dax_bench_hard_v1_passed": 20, "dax_bench_hard_v1_total": 24}})
+    assert e2["scores"]["engine_verified"] is True
+    assert e2["scores"]["dax_bench_100_pass_at_1"] == 84.0
+    assert e2["scores"]["dax_bench_hard_v2_passed"] == 15
+    assert e2["scores"]["dax_bench_hard_v1_passed"] == 20
