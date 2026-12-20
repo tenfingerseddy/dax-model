@@ -882,3 +882,41 @@ def test_diagnose_cli_runs_markdown_and_json(tmp_path: Path, capsys) -> None:
     assert diag_main([str(run_p)]) == 0
     md = capsys.readouterr().out
     assert "Failure Diagnostics: m1" in md and "false_fix" in md
+
+
+def test_compile_traps_preflight_catches_all_five_tabular_engine_errors() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    assert any("multi_table_removefilters" in t for t in check_dax_compile_traps("CALCULATE([Net Sales], REMOVEFILTERS('Product', 'Store'))"))
+    assert any("cross_table_removefilters" in t for t in check_dax_compile_traps("CALCULATE([Net Sales], REMOVEFILTERS('Product'[Color], 'Store'[Region]))"))
+    assert any("unresolved_dax_func(SELECTVALUE)" in t for t in check_dax_compile_traps("SELECTVALUE('Product'[Color])"))
+    assert any("unresolved_dax_func(KEEPVALUES)" in t for t in check_dax_compile_traps("CALCULATE([Net Sales], KEEPVALUES('Date'[Year] = 2025))"))
+    assert any("multi_arg_values" in t for t in check_dax_compile_traps("VALUES('Product'[Category], 'Store'[Region])"))
+    assert any("reserved_keyword_var(Cells)" in t for t in check_dax_compile_traps("VAR Cells = VALUES('Date'[YearMonth]) RETURN COUNTROWS(Cells)"))
+    assert any("non_column_sum" in t for t in check_dax_compile_traps("SUM('Sales'[Quantity] * 'Sales'[UnitPrice])"))
+    assert any("non_column_min" in t for t in check_dax_compile_traps("MIN([Net Sales] + 1)"))
+
+    # Zero false positives on valid DAX patterns (2-arg MAX/MIN, same-table multi-column REMOVEFILTERS, bare column SUM)
+    assert check_dax_compile_traps("MAX(0, [Net Sales])") == []
+    assert check_dax_compile_traps("MIN(1, [Margin %])") == []
+    assert check_dax_compile_traps("CALCULATE([Net Sales], REMOVEFILTERS('Product'[Color], 'Product'[Brand]))") == []
+    assert check_dax_compile_traps("SUM('Sales'[Quantity])") == []
+
+
+def test_compile_traps_zero_false_positives_across_all_142_gold_benchmarks() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    repo_root = DEFAULT_HARD_SUITE.parent.parent.parent
+    b100 = json.loads((repo_root / "benchmarks" / "dax_bench_100.json").read_text(encoding="utf-8"))
+    for it in b100.get("items", b100):
+        gold = it.get("gold_dax") or it.get("reference_dax") or ""
+        if gold:
+            assert check_dax_compile_traps(gold) == [], f"False positive on {it.get('id')}: {check_dax_compile_traps(gold)}"
+
+    for sp in (DEFAULT_HARD_SUITE, DEFAULT_HARD_SUITE.parent / "dax_bench_hard_v2.json"):
+        suite = json.loads(sp.read_text(encoding="utf-8"))
+        for it in suite["items"]:
+            if it.get("gold_dax"):
+                assert check_dax_compile_traps(it["gold_dax"]) == [], f"False positive on {it['id']}: {check_dax_compile_traps(it['gold_dax'])}"
+            for mn, mv in (it.get("gold_measures") or {}).items():
+                assert check_dax_compile_traps(mv) == [], f"False positive on {it['id']} {mn}: {check_dax_compile_traps(mv)}"

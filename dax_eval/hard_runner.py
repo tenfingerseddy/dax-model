@@ -35,6 +35,7 @@ from dax_eval.checker import (
     FORBIDDEN_NONDET_RE,
     IFERROR_RE,
     TIME_INTEL_KEEPFILTERS_RE,
+    check_dax_compile_traps,
     check_dax_safety,
     count_antipatterns,
     extract_candidate,
@@ -483,6 +484,8 @@ def _syntax_only_repair_issues(
             ok, errs = check_dax_safety(mexpr)
             if not ok:
                 issues.extend(f"{mname} syntax: {e}" for e in errs)
+            for trap in check_dax_compile_traps(mexpr):
+                issues.append(f"{mname} compile-preflight: {trap}")
             if external_syntax_fn is not None and mexpr.strip():
                 p_ok, p_diags = external_syntax_fn(mexpr)
                 if not p_ok:
@@ -522,6 +525,8 @@ def _syntax_only_repair_issues(
         ok, errs = _check_query_safety(dax)
         if not ok:
             issues.extend(f"query syntax: {e}" for e in errs)
+        for trap in check_dax_compile_traps(dax):
+            issues.append(f"query compile-preflight: {trap}")
         if external_syntax_fn is not None:
             p_ok, p_diags = external_syntax_fn(dax)
             if not p_ok:
@@ -532,6 +537,8 @@ def _syntax_only_repair_issues(
     ok, errs = check_dax_safety(candidate)
     if not ok:
         issues.extend(f"syntax: {e}" for e in errs)
+    for trap in check_dax_compile_traps(candidate):
+        issues.append(f"compile-preflight: {trap}")
     if external_syntax_fn is not None and candidate.strip():
         p_ok, p_diags = external_syntax_fn(candidate)
         if not p_ok:
