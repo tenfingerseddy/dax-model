@@ -39,3 +39,15 @@ Key findings from the shootout:
 2. **What LoRA v3 fixed decisively:** Compared to the untrained `Qwen4-35B-A3B` base, our `77 MiB` LoRA v3 cut thinking cutoffs from `34/42` down to `1/42`, jumped `dax-parser` Gate 1 syntax from `25.0% -> 95.8%` on v1 and `16.7% -> 61.1%` on v2, jumped Gate 3 anti-pattern quality from `25.0% -> 100.0%`, cut false fixes on restraint tasks (`50% -> 0%`), and ran `6.7x` faster (`74.7s -> 11.1s` median on L4).
 3. **What LoRA v3 traded away on Hard:** Because v3 was trained on single-measure L1/L2 tasks with tight token discipline, it compressed reasoning too tightly (~450 tokens) and over-answered impossible-grain abstention tasks (`0% -> 100%` false answer rate). The untrained 35B base got `5/24` on v1 and `2/18` on v2 strictly on the few prompts where it finished before the 4,096-token cutoff (including `3/3` abstention tasks).
 4. **Clear blueprint for LoRA v4:** Next-generation open DAX training should mix live-Fabric-verified Hard trajectories (expanded tables, `ALLSELECTED` shadow contexts, Unknown Member handling, SCD2 FX, `WINDOW`/`RANK`, multi-measure `patch_measures`, and `DEFINE FUNCTION` UDFs) with explicit abstention tasks and adaptive thinking length.
+
+## Non-leaking compile-error repair and v4-r1 off-policy SFT lesson (2026-12-20)
+
+Inspecting all 29 failures of the `13/42` zero-retrain `GSQ-RCO Q3_K (rb4096)` leader revealed that `18/29` (`62%`) were pure DAX API or syntax errors (multi-table `REMOVEFILTERS`, misspelled `SELECTVALUE`/`KEEPVALUES`/`STOREVALUE`/`CURRENTROW`, reserved variable names like `VAR Cells` or `VAR Rows`, non-column `MIN`/`SUM`, `dax-parser` syntax errors, and inline `SUMMARIZE` aggregations), while only `8/42` were genuine semantic cell mismatches.
+
+| Run | Hard v2 (18) | Hard v1 (24) | Combined (42) | v1 Gate 1 / Gate 3 | Notes |
+|---|---:|---:|---:|---:|---|
+| **`GSQ-RCO Q3_K (rb4096, compile-repair@2)`** | **4/18 (22.2%)** | **11/24 (45.8%)** | **15/42 (35.7%)** | `95.8% / 100.0%` | 1 turn of non-leaking Tabular Engine / `dax-parser` compile-error feedback (`--self-repair 1 --repair-engine-errors`, never discloses expected answers) |
+| **`GSQ-RCO Q3_K (rb4096, Pass@1)`** | **4/18 (22.2%)** | **9/24 (37.5%)** | **13/42 (31.0%)** | `91.7% / 95.8%` | Zero-retrain blind Pass@1 open-weight leader |
+| **`LoRA v4-r1` off-policy SFT (reverted)** | **4/18 (22.2%)** | **5/24 (20.8%)** | **9/42 (21.4%)** | `83.3% / 95.8%` | Beat old `LoRA v3` (`5/42`) by `+4` tasks but trailed clean base (`13/42`); reverted per keep-if-better rule |
+
+Key takeaway: off-policy SFT on foreign teacher `<think>` traces drifted `Qwen4-35B-A3B`'s native reasoning without penalizing Tabular Engine compile errors. Active hill-climbing (`v4-r2`) now uses on-policy live-Fabric RPO/DPO directly from clean base so the model keeps its native reasoning while eliminating recurring DAX compiler traps inside the weights.

@@ -749,3 +749,51 @@ def test_build_dependency_graph_tracks_measure_and_udf_edges() -> None:
     assert down["Net Sales"] == {"Net Sales AUD"}
     assert used_fns["Net Sales AUD"] == {"FxConvert"}
     assert used_fns["Budget Var %"] == {"VarianceStrict"}
+
+
+def test_extract_fabric_error_text_and_compile_repair(monkeypatch) -> None:
+    from dax_eval import hard_runner as hr
+
+    raw = (
+        'DAX engine error: {"code": "DatasetExecuteQueriesError", '
+        '"pbi.error": {"details": [{"detail": {"value": "Query (7, 36) Multiple table arguments are not allowed in REMOVEFILTERS."}}, '
+        '{"detail": {"value": "3241803810"}}]}}'
+    )
+    clean = hr._extract_fabric_error_text(raw)
+    assert "Multiple table arguments are not allowed" in clean
+    assert "3241803810" not in clean
+
+    calls = {"n": 0}
+
+    def fake_execute(ws, ds, query, access_token=None):
+        calls["n"] += 1
+        if "REMOVEFILTERS('Product', 'Store')" in query:
+            raise RuntimeError(raw)
+        return ([{"[v]": 123.0}], 42.0)
+
+    monkeypatch.setattr(hr, "execute_dax", fake_execute)
+    item = {"id": "T1", "measure_name": "M1", "measure_table": "Sales"}
+    errs = hr._engine_compile_repair_issues(
+        item,
+        "author",
+        "CALCULATE([Net Sales], REMOVEFILTERS('Product', 'Store'))",
+        None,
+        None,
+        workspace_id="w",
+        dataset_id="d",
+    )
+    assert len(errs) == 1
+    assert "Tabular Engine compile error:" in errs[0]
+    assert "Multiple table arguments" in errs[0]
+
+    ok_errs = hr._engine_compile_repair_issues(
+        item,
+        "author",
+        "CALCULATE([Net Sales], REMOVEFILTERS('Product'), REMOVEFILTERS('Store'))",
+        None,
+        None,
+        workspace_id="w",
+        dataset_id="d",
+    )
+    assert ok_errs == []
+    assert calls["n"] == 2

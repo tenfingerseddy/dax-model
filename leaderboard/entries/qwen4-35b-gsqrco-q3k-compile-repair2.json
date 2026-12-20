@@ -1,0 +1,106 @@
+{
+  "id": "qwen4-35b-gsqrco-q3k-compile-repair2",
+  "model_name": "Qwen4-35B-A3B GSQ-RCO Q3_K (rb4096, compile-repair@2)",
+  "model_url": "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+  "base_model": "Qwen/Qwen4-35B-A3B",
+  "artifact_type": "base",
+  "params_total_b": 35.0,
+  "params_active_b": 3.0,
+  "size_class": "flagship",
+  "quant": "GSQ-RCO Q3_K (k=8) + Shard-2",
+  "license": "Apache-2.0",
+  "hardware": "NVIDIA L4 24 GB (or 4-core CPU 20.7 GiB RAM)",
+  "runtime": "llama.cpp (rb4096, 1-turn compile-error repair)",
+  "date": "2026-12-20",
+  "contributor": "@tenfingerseddy",
+  "verification": "community_submitted",
+  "benchmark_suite": "dax_bench_hard_v2",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "dax_bench_hard_v1_passed": 11,
+    "dax_bench_hard_v1_total": 24,
+    "dax_bench_hard_v2_passed": 4,
+    "dax_bench_hard_v2_total": 18,
+    "l1_certified": null,
+    "l2_certified": null,
+    "syntax_rate": 88.89,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": 94.44,
+    "false_fix_rate": 50.0,
+    "false_answer_rate": 0.0,
+    "median_latency_ms": 2186.0,
+    "tok_per_sec": 45.92,
+    "ram_gib": 20.73,
+    "parser_verified": true,
+    "engine_verified": true,
+    "by_family": {
+      "enterprise_100m_repo_debug": {
+        "total": 3,
+        "passed": 2
+      },
+      "restraint_keep_baseline": {
+        "total": 1,
+        "passed": 1
+      },
+      "catalogue_pool": {
+        "total": 1,
+        "passed": 0
+      },
+      "segment_dispatch": {
+        "total": 1,
+        "passed": 0
+      },
+      "cross_order_dispersion": {
+        "total": 1,
+        "passed": 0
+      },
+      "returning_account_close": {
+        "total": 1,
+        "passed": 0
+      },
+      "repeat_buyer_leaders": {
+        "total": 1,
+        "passed": 0
+      },
+      "order_coverage_rollup": {
+        "total": 1,
+        "passed": 0
+      },
+      "multi_measure_budget_margin_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "calc_group_scale_time_qualification_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "author_query_udf_store_scorecard": {
+        "total": 1,
+        "passed": 0
+      },
+      "author_query_inventory_carry_forward_risk": {
+        "total": 1,
+        "passed": 0
+      },
+      "restraint_keep_baseline_measure_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "impossible_grain_abstention_part_month_budget": {
+        "total": 1,
+        "passed": 1
+      },
+      "vertipaq_perf_optimization": {
+        "total": 1,
+        "passed": 0
+      },
+      "dax_query_and_udf": {
+        "total": 1,
+        "passed": 0
+      }
+    }
+  },
+  "reproduce_cmd": "dax-hard-eval --mode live --self-repair 1 --repair-engine-errors --temperature 0.6 --top-p 0.95 --presence-penalty 0.2 --max-tokens 6144",
+  "notes": "1-turn non-leaking Tabular Engine / dax-parser compile-error repair on top of blind Pass@1 (never discloses expected values). Jumped Hard v1 from 9/24 (37.5%) to 11/24 (45.8%, Gate 1 95.8%, Gate 3 100.0%, 0% false answers)."
+}

@@ -539,6 +539,66 @@ def _syntax_only_repair_issues(
     return issues
 
 
+def _extract_fabric_error_text(raw_err: str) -> str:
+    """Extract concise Power BI / Tabular Engine error text from an executeQueries exception string."""
+    vals = re.findall(r'"value"\s*:\s*"([^"]+)"', raw_err)
+    # Drop bare numeric error codes when a human-readable error message is present
+    msgs = [v for v in vals if not v.isdigit()]
+    if msgs:
+        return " | ".join(msgs)[:400]
+    return raw_err.replace("\n", " ")[:400]
+
+
+def _engine_compile_repair_issues(
+    item: dict[str, Any],
+    action: str,
+    dax: str | None,
+    measures: dict[str, str] | None,
+    functions: dict[str, str] | None,
+    *,
+    workspace_id: str,
+    dataset_id: str,
+    access_token: str | None = None,
+) -> list[str]:
+    """Run one non-leaking Tabular Engine compile probe; return ONLY engine compile/runtime errors.
+
+    Never inspects or discloses expected values or cell mismatches.
+    """
+    try:
+        if action == "author_query":
+            if not dax or not dax.strip():
+                return []
+            execute_dax(workspace_id, dataset_id, dax.strip(), access_token=access_token)
+            return []
+
+        if action == "patch_measures":
+            merged = dict(item.get("baseline_measures") or {})
+            for mn, mv in (measures or {}).items():
+                merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
+            merged_fns = dict(item.get("baseline_functions") or {})
+            for fn, fv in (functions or {}).items():
+                merged_fns[str(fn)] = str(fv)
+            target_names = list((measures or {}).keys())[:3] or list(merged.keys())[:1]
+            if not target_names:
+                return []
+            dblock = _render_define_measures(merged, merged_fns or None)
+            cols = ", ".join(f'"{_normalize_measure_key(n)}", [{_normalize_measure_key(n)}]' for n in target_names)
+            probe_q = f"{dblock}\nEVALUATE ROW({cols})"
+            execute_dax(workspace_id, dataset_id, probe_q, access_token=access_token)
+            return []
+
+        if not dax or not dax.strip():
+            return []
+        cand = strip_measure_header(dax)
+        target_tbl = str(item.get("measure_table") or "Sales")
+        target_name = _normalize_measure_key(str(item.get("measure_name") or "__Candidate"))
+        probe_q = f"DEFINE\nMEASURE '{target_tbl}'[{target_name}] = {cand}\nEVALUATE ROW(\"v\", [{target_name}])"
+        execute_dax(workspace_id, dataset_id, probe_q, access_token=access_token)
+        return []
+    except Exception as exc:  # noqa: BLE001
+        return [f"Tabular Engine compile error: {_extract_fabric_error_text(str(exc))}"]
+
+
 PERF_ANTIPATTERN_KEYS = (
     "iferror",
     "full_table_filter",
@@ -905,6 +965,7 @@ def summarize_hard_results(
     suite_name: str = "dax_bench_hard_v1",
     model: str | None = None,
     self_repair: int = 0,
+    repair_engine_errors: bool = False,
     engine_verified: bool = True,
     syntax_checker_cmd: str | None = None,
 ) -> dict[str, Any]:
@@ -945,7 +1006,7 @@ def summarize_hard_results(
     tot_mod_s = sum(mod_lat) / 1000.0
     tok_s = round(tot_tokens / tot_mod_s, 2) if (tot_tokens > 0 and tot_mod_s > 0) else None
 
-    return {
+    summary = {
         "mode": mode,
         "suite": suite_name,
         "model": model,
@@ -969,6 +1030,9 @@ def summarize_hard_results(
         "by_family": by_fam,
         "records": records,
     }
+    if repair_engine_errors:
+        summary["repair_engine_errors"] = True
+    return summary
 
 
 def run_hard_live(
@@ -985,6 +1049,7 @@ def run_hard_live(
     seed: int = 42,
     api_key: str | None = None,
     self_repair: int = 0,
+    repair_engine_errors: bool = False,
     concurrency: int = 1,
     retries: int = 2,
     workspace_id: str | None = None,
@@ -1045,12 +1110,29 @@ def run_hard_live(
                 issues = _syntax_only_repair_issues(
                     action, dax, measures, external_syntax_fn, functions=functions
                 )
+                if not issues and repair_engine_errors and run_engine and workspace_id and dataset_id:
+                    issues = _engine_compile_repair_issues(
+                        item,
+                        action,
+                        dax,
+                        measures,
+                        functions,
+                        workspace_id=workspace_id,
+                        dataset_id=dataset_id,
+                        access_token=access_token,
+                    )
 
             if not issues:
                 break
 
+            keep_act_note = (
+                f"Keep the EXACT same JSON 'action' value ('{action}') as your previous turn. "
+                if action != "parse_error"
+                else ""
+            )
             feedback = (
-                "Your previous DAX had syntax diagnostics. Fix only these syntax issues and reply with ONE JSON object:\n"
+                f"Your previous DAX had compile/syntax diagnostics. {keep_act_note}"
+                "Resolve only these errors and reply with ONE valid JSON object:\n"
                 + "\n".join(f"- {m}" for m in issues)
             )
             messages = list(messages) + [
@@ -1093,6 +1175,7 @@ def run_hard_live(
             suite_name=suite_name,
             model=model,
             self_repair=self_repair,
+            repair_engine_errors=repair_engine_errors,
             engine_verified=run_engine,
             syntax_checker_cmd=syntax_checker_cmd,
         )
@@ -1118,6 +1201,7 @@ def run_hard_live(
         suite_name=suite_name,
         model=model,
         self_repair=self_repair,
+        repair_engine_errors=repair_engine_errors,
         engine_verified=run_engine,
         syntax_checker_cmd=syntax_checker_cmd,
     )
@@ -1249,6 +1333,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--presence-penalty", type=float, default=None, help="Optional presence_penalty (e.g. 0.2 to prevent thinking loops)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--self-repair", type=int, default=0, help="Syntax-only repair turns (never leaks engine results)")
+    ap.add_argument(
+        "--repair-engine-errors",
+        action="store_true",
+        help="When --self-repair > 0 and live engine is enabled, also feed back non-leaking Tabular Engine compile errors (never expected values)",
+    )
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--resume", action="store_true")
@@ -1398,6 +1487,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 api_key=args.api_key,
                 self_repair=args.self_repair,
+                repair_engine_errors=args.repair_engine_errors,
                 concurrency=args.concurrency,
                 retries=args.retries,
                 workspace_id=args.workspace_id,
