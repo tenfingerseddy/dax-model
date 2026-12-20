@@ -797,3 +797,88 @@ def test_extract_fabric_error_text_and_compile_repair(monkeypatch) -> None:
     )
     assert ok_errs == []
     assert calls["n"] == 2
+
+
+def test_diagnose_classifies_tabular_engine_and_restraint_buckets() -> None:
+    from dax_eval.diagnose import classify_hard_failure, diagnose_run
+
+    run = {
+        "model": "test-model",
+        "suite": "dax_bench_hard_v1",
+        "records": [
+            {"id": "T1", "passed": True, "gate1_syntax": True, "expect_action": "author", "got_action": "author", "reason": "ok"},
+            {
+                "id": "T2", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author",
+                "reason": 'T2:engine_error({"details":[{"detail":{"value":"Multiple table arguments are not allowed in REMOVEFILTERS."}}]})',
+            },
+            {
+                "id": "T3", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author",
+                "reason": 'T3:engine_error({"details":[{"detail":{"value":"Failed to resolve name \'SELECTVALUE\'."}}]})',
+            },
+            {
+                "id": "T4", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author",
+                "reason": 'T4:engine_error({"details":[{"detail":{"value":"The syntax for \'Cells\' is incorrect."}}]})',
+            },
+            {
+                "id": "T5", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author",
+                "reason": 'T5:engine_error({"details":[{"detail":{"value":"The MIN function only accepts a column reference."}}]})',
+            },
+            {
+                "id": "T6", "passed": False, "gate1_syntax": True, "expect_action": "abstain_missing_schema", "got_action": "author",
+                "reason": "expected abstain_missing_schema, got author",
+            },
+            {
+                "id": "T7", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author",
+                "reason": "T7:cell_mismatch(expected=10,actual=5)",
+            },
+        ],
+    }
+    assert classify_hard_failure(run["records"][1])[0] == "multi_table_removefilters"
+    assert classify_hard_failure(run["records"][2])[0] == "unresolved_name"
+    assert classify_hard_failure(run["records"][3])[0] == "reserved_keyword_var"
+    assert classify_hard_failure(run["records"][4])[0] == "non_column_agg"
+    assert classify_hard_failure(run["records"][5])[0] == "false_answer"
+    diag = diagnose_run(run)
+    assert diag["passed"] == 1
+    assert diag["repairable_failures"] == 4
+    assert diag["semantic_mismatches"] == 1
+    assert diag["repairable_ceiling_pct"] == 71.4
+
+
+def test_diagnose_compare_tracks_wins_regressions_and_deltas() -> None:
+    from dax_eval.diagnose import compare_diagnostics
+
+    base = {
+        "model": "base", "suite": "dax_bench_hard_v1",
+        "records": [
+            {"id": "A1", "passed": True, "gate1_syntax": True, "expect_action": "author", "got_action": "author", "reason": "ok"},
+            {"id": "A2", "passed": False, "gate1_syntax": False, "expect_action": "author", "got_action": "author", "reason": "dax_parser: err"},
+        ],
+    }
+    cand = {
+        "model": "cand", "suite": "dax_bench_hard_v1",
+        "records": [
+            {"id": "A1", "passed": False, "gate1_syntax": True, "expect_action": "author", "got_action": "author", "reason": "cell_mismatch"},
+            {"id": "A2", "passed": True, "gate1_syntax": True, "expect_action": "author", "got_action": "author", "reason": "ok"},
+        ],
+    }
+    cmp = compare_diagnostics(base, cand)
+    assert cmp["new_wins"] == ["A2"]
+    assert cmp["regressions"] == ["A1"]
+    assert cmp["taxonomy_delta"] == {"cell_mismatch": 1, "dax_parser_syntax": -1}
+
+
+def test_diagnose_cli_runs_markdown_and_json(tmp_path: Path, capsys) -> None:
+    from dax_eval.diagnose import main as diag_main
+
+    run_p = tmp_path / "run.json"
+    run_p.write_text(json.dumps({
+        "model": "m1", "suite": "dax_bench_hard_v1",
+        "records": [{"id": "X1", "passed": False, "gate1_syntax": True, "expect_action": "keep_baseline", "got_action": "fix", "reason": "expected keep_baseline"}],
+    }), encoding="utf-8")
+    assert diag_main([str(run_p), "--format", "json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["taxonomy"] == {"false_fix": 1}
+    assert diag_main([str(run_p)]) == 0
+    md = capsys.readouterr().out
+    assert "Failure Diagnostics: m1" in md and "false_fix" in md
