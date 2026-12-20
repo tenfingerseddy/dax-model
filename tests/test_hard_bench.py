@@ -13,11 +13,13 @@ from build_model import build_tmdl_model  # noqa: E402
 from build_model_v2 import build_tmdl_model_v2  # noqa: E402
 from enterprise_catalog import ENTERPRISE_FUNCTIONS, ENTERPRISE_MEASURES  # noqa: E402
 from dax_eval.compare import compare_runs, format_markdown  # noqa: E402
+from dax_eval.context_pruner import build_dependency_graph, prune_model_context  # noqa: E402
 from dax_eval.hard_runner import (  # noqa: E402
     DEFAULT_HARD_SUITE,
     DEFAULT_SCHEMA_MD,
     DEFAULT_SCHEMA_V2_MD,
     FORBIDDEN_BLIND_EXPORT_KEYS,
+    build_hard_messages,
     compare_tables,
     export_blind_prompts,
     extract_hard_candidate_v2,
@@ -704,3 +706,46 @@ def test_run_hard_live_forwards_thinking_sampling_and_detects_reasoning_cutoff(t
     assert res["passed"] == 0
     assert res["records"][0]["got_action"] == "parse_error"
     assert res["records"][0]["why"] == "truncated_thinking"
+
+
+def test_context_pruner_preserves_100pct_gold_recall_and_cuts_100m_prompt_size() -> None:
+    v2_path = DEFAULT_HARD_SUITE.parent / "dax_bench_hard_v2.json"
+    v2_suite = json.loads(v2_path.read_text(encoding="utf-8"))
+    schema_v2 = DEFAULT_SCHEMA_V2_MD.read_text(encoding="utf-8")
+
+    repo_items = [it for it in v2_suite["items"] if len(it.get("baseline_measures") or {}) >= 50]
+    assert len(repo_items) == 4
+    for it in repo_items:
+        bm = it["baseline_measures"]
+        bf = it.get("baseline_functions") or {}
+        pm, pf = prune_model_context(it["prompt"], bm, bf)
+        assert len(pm) < len(bm)
+        # 100% gold recall: every measure/UDF modified by gold MUST survive pruning
+        for gm in (it.get("gold_measures") or {}):
+            assert gm in pm, f"{it['id']} pruned away gold measure {gm}"
+        for gf in (it.get("gold_functions") or {}):
+            assert gf in pf, f"{it['id']} pruned away gold function {gf}"
+
+        # Confirm build_hard_messages(..., prune_context=True) shrinks prompt size substantially
+        full_len = len(build_hard_messages(it, schema_v2, prune_context=False)[1]["content"])
+        pruned_len = len(build_hard_messages(it, schema_v2, prune_context=True)[1]["content"])
+        cap = 0.70 if it["expect_action"] == "patch_measures" else 0.85
+        assert pruned_len < full_len * cap
+
+
+def test_build_dependency_graph_tracks_measure_and_udf_edges() -> None:
+    measures = {
+        "Net Sales": "SUM('Sales'[UnitPrice])",
+        "Net Sales AUD": "FxConvert([Net Sales], \"AUD\", MAX('Date'[Date]))",
+        "Budget Var %": "VarianceStrict([Net Sales AUD], [Budget Total])",
+        "Budget Total": "SUM('Budget'[BudgetAmount])",
+    }
+    fns = {
+        "FxConvert": "(a : NUMERIC VAL, c : STRING VAL, d : DATETIME VAL) => a",
+        "VarianceStrict": "(a : NUMERIC VAL, b : NUMERIC VAL) => DIVIDE(a - b, b)",
+    }
+    up, down, used_fns = build_dependency_graph(measures, fns)
+    assert up["Budget Var %"] == {"Net Sales AUD", "Budget Total"}
+    assert down["Net Sales"] == {"Net Sales AUD"}
+    assert used_fns["Net Sales AUD"] == {"FxConvert"}
+    assert used_fns["Budget Var %"] == {"VarianceStrict"}

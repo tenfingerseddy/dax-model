@@ -41,6 +41,7 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
+from dax_eval.context_pruner import prune_model_context
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
     make_command_syntax_checker,
@@ -213,7 +214,12 @@ def _check_query_safety(query: str) -> tuple[bool, list[str]]:
     return len(errs) == 0, errs
 
 
-def build_hard_messages(item: dict[str, Any], schema_text: str) -> list[dict[str, str]]:
+def build_hard_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    *,
+    prune_context: bool = False,
+) -> list[dict[str, str]]:
     """Build strict blind messages for one DAX-Bench Hard task (shared action contract)."""
     parts = [
         "Canonical semantic model schema:",
@@ -223,14 +229,19 @@ def build_hard_messages(item: dict[str, Any], schema_text: str) -> list[dict[str
     ]
     if item.get("measure_name"):
         parts.append(f"Target measure: {item['measure_name']}")
-    if item.get("baseline_functions"):
+
+    bm = item.get("baseline_measures")
+    bf = item.get("baseline_functions")
+    if prune_context and isinstance(bm, dict) and len(bm) >= 20:
+        bm, bf = prune_model_context(item["prompt"], bm, bf if isinstance(bf, dict) else None)
+
+    if bf:
         parts.append("Existing model DAX UDFs (functions.tmdl):")
-        for fname, fbody in item["baseline_functions"].items():
+        for fname, fbody in bf.items():
             parts.append(f"FUNCTION {fname} = {fbody}")
         parts.append("")
-    if item.get("baseline_measures"):
+    if bm:
         parts.append("Existing model measures (on table 'Sales'):")
-        bm = item["baseline_measures"]
         if isinstance(bm, dict):
             for mname, mexpr in bm.items():
                 parts.append(f"MEASURE 'Sales'[{mname}] =\n{mexpr}\n")
@@ -984,6 +995,7 @@ def run_hard_live(
     run_engine: bool = True,
     checkpoint_path: Path | None = None,
     resume: bool = False,
+    prune_context: bool = False,
 ) -> dict[str, Any]:
     """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard v1 or v2."""
     done_by_id: dict[str, dict[str, Any]] = {}
@@ -1000,7 +1012,7 @@ def run_hard_live(
     order = {it["id"]: idx for idx, it in enumerate(items)}
 
     def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
-        messages = build_hard_messages(item, schema_text)
+        messages = build_hard_messages(item, schema_text, prune_context=prune_context)
         total_ms = 0.0
         total_tokens = 0
         rounds = 0
@@ -1244,6 +1256,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--syntax-checker-cmd", default=os.environ.get("DAX_PARSER_CMD"))
     ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
     ap.add_argument("--no-engine", action="store_true", help="Run Gate 1 + Gate 3 offline checks only")
+    ap.add_argument(
+        "--prune-context",
+        action="store_true",
+        help="Prune 20+ measure TMDL prompts via exact dependency-graph closure before sending to the model",
+    )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -1391,6 +1408,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_engine=not args.no_engine,
                 checkpoint_path=args.out,
                 resume=args.resume,
+                prune_context=args.prune_context,
             )
             if args.out:
                 args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
