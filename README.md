@@ -101,12 +101,13 @@ python3 benchmarks/hard/build_model_v2.py --out benchmarks/hard/model_v2 --seed 
 fab import "<YourWorkspace>.Workspace/dax-bench-hard-v2.SemanticModel" -i benchmarks/hard/model_v2 -f
 
 # 3. Run any live OpenAI-compatible model directly through Gate 1 (dax-parser) + Gate 2 (live Fabric) + Gate 3
-#    (--schema is auto-detected from the suite JSON)
+#    (--schema is auto-detected from the suite JSON; for thinking models like Qwen4-35B, pass --temperature 0.6 --top-p 0.95 --presence-penalty 0.2 and start llama-server with --reasoning-budget 4096)
 python3 -m dax_eval.hard_runner \
   --suite benchmarks/hard/dax_bench_hard_v2.json \
   --mode live \
   --base-url http://127.0.0.1:8080 \
   --model dax-model \
+  --temperature 0.6 --top-p 0.95 --presence-penalty 0.2 --max-tokens 6144 \
   --workspace-id <WORKSPACE_ID> \
   --dataset-id <DATASET_ID> \
   --syntax-checker-server "dax-parse-jsonl" \

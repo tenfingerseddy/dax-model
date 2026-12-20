@@ -11,7 +11,9 @@ Want to add your own fine-tune, LoRA, quantization, or open baseline? Follow the
 | [Codex Astra 6.3 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 18/18 (82-100% CI, Engine) | 24/24 (86-100% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
 | [Claude Fable 5.2 (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 17/18 (74-99% CI, Engine) | 24/24 (86-100% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
 | [Gemini 4 Neon (Frontier reference)](https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_2026-12-18.md) | API | `API (high effort)` | 14/18 (55-91% CI, Engine) | 16/18 (67-97% CI, Engine) | - | - | - | Proprietary | @tenfingerseddy |
+| [Qwen4-35B-A3B GSQ-RCO Q3_K (rb4096)](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | 35B (3B active) | `GSQ-RCO Q3_K (k=8) + Shard-2` | 4/18 (9-45% CI, Engine) | 9/24 (21-57% CI, Engine) | - | - | 45.92 tok/s, 20.73 GiB | Apache-2.0 | @tenfingerseddy |
 | [Qwen4-35B-A3B (untrained base)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 35B (3B active) | `UD-IQ4_XS` | 2/18 (3-33% CI, Engine) | 5/24 (9-40% CI, Engine) | - | 49/100 / 24/60 | 8.29 tok/s, 23.20 GiB | Apache-2.0 | @tenfingerseddy |
+| [Nemotron-Labs-Cascade-3-30B-A3B (rb4096)](https://huggingface.co/Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF) | 30B (3B active) | `Q4_K_M` | 1/18 (1-26% CI, Engine) | 4/24 (7-36% CI, Engine) | - | - | 38.05 tok/s, 26.35 GiB | OpenMDW-1.1 | @tenfingerseddy |
 | [dax-model Qwen4-35B-A3B LoRA v3](https://huggingface.co/tenfingers/dax-model) | 35B (3B active) | `UD-IQ4_XS + 77 MiB LoRA` | 1/18 (1-26% CI, Engine) | 4/24 (7-36% CI, Engine) | - | 92/100 / 48/60 | 8.29 tok/s, 23.20 GiB | Apache-2.0 | @tenfingerseddy |
 | [Qwen3-4B (untrained base)](https://huggingface.co/Qwen/Qwen3-4B) | 4B | `Q4_K_M` | 0/18 (0-18% CI, Engine) | 0/24 (0-14% CI, Engine) | - | 43/100 / - | 4.89 tok/s, 4.45 GiB | Apache-2.0 | @tenfingerseddy |
 | [dax-model Qwen3-4B Starter](https://huggingface.co/tenfingers/dax-model) | 4B | `Q4_K_M (2.33 GiB)` | 0/18 (0-18% CI, Engine) | 0/24 (0-14% CI, Engine) | - | 71/100 / - | 4.89 tok/s, 4.45 GiB | Apache-2.0 | @tenfingerseddy |
@@ -29,7 +31,9 @@ Want to add your own fine-tune, LoRA, quantization, or open baseline? Follow the
 
 | Model | Type | Base | DAX-Bench Hard v2 | DAX-Bench Hard v1 | dax-bench-100 | Certified L1 | Hardware | Runtime |
 |---|---|---|---|---|---|---|---|---|
+| [Qwen4-35B-A3B GSQ-RCO Q3_K (rb4096)](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | `base` | `Qwen/Qwen4-35B-A3B` | 4/18 (9-45% CI, Engine) | 9/24 (21-57% CI, Engine) | - | - | NVIDIA L4 24 GB (or 4-core CPU 20.7 GiB RAM) | llama.cpp (rb4096, temp=0.6) |
 | [Qwen4-35B-A3B (untrained base)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | `base` | `unsloth/Qwen4-35B-A3B-GGUF` | 2/18 (3-33% CI, Engine) | 5/24 (9-40% CI, Engine) | - | 49/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
+| [Nemotron-Labs-Cascade-3-30B-A3B (rb4096)](https://huggingface.co/Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF) | `base` | `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` | 1/18 (1-26% CI, Engine) | 4/24 (7-36% CI, Engine) | - | - | NVIDIA L4 24 GB (partial offload) / 4-core CPU | llama.cpp (rb4096, temp=0.6) |
 | [dax-model Qwen4-35B-A3B LoRA v3](https://huggingface.co/tenfingers/dax-model) | `lora` | `unsloth/Qwen4-35B-A3B-GGUF` | 1/18 (1-26% CI, Engine) | 4/24 (7-36% CI, Engine) | - | 92/100 | 4-core CPU (23.2 GiB RAM) | llama.cpp |
 
 ### Frontier / API reference

@@ -643,3 +643,64 @@ def test_extract_hard_candidate_normalizes_bracketed_measure_keys() -> None:
         "Gross Margin": "SUM('Sales'[UnitPrice])",
         "Order Count": "DISTINCTCOUNT('Sales'[SalesOrderKey])",
     }
+
+
+def test_run_hard_live_forwards_thinking_sampling_and_detects_reasoning_cutoff(tmp_path: Path) -> None:
+    seen_payloads: list[dict[str, object]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            req_body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen_payloads.append(req_body)
+            # Simulate a thinking cutoff: empty content + non-empty reasoning_content
+            body = json.dumps(
+                {
+                    "choices": [{"message": {"content": "", "reasoning_content": "Still tracing filter context..."}}],
+                    "usage": {"completion_tokens": 4096},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    item = {
+        "id": "V2-CUTOFF-TEST",
+        "family": "expanded_tables",
+        "tier": "hard@2026-12",
+        "expect_action": "author",
+        "prompt": "Compute net sales.",
+        "query_slices": [],
+    }
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        res = run_hard_live(
+            [item],
+            schema_text=DEFAULT_SCHEMA_MD.read_text(encoding="utf-8"),
+            base_url=f"http://127.0.0.1:{port}",
+            model="qwen4-thinking",
+            temperature=0.6,
+            top_p=0.95,
+            presence_penalty=0.2,
+            seed=99,
+            run_engine=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["temperature"] == 0.6
+    assert seen_payloads[0]["top_p"] == 0.95
+    assert seen_payloads[0]["presence_penalty"] == 0.2
+    assert seen_payloads[0]["seed"] == 99
+    assert res["passed"] == 0
+    assert res["records"][0]["got_action"] == "parse_error"
+    assert res["records"][0]["why"] == "truncated_thinking"

@@ -969,6 +969,9 @@ def run_hard_live(
     suite_name: str = "dax_bench_hard_v1",
     max_tokens: int = 2048,
     temperature: float = 0.0,
+    top_p: float | None = None,
+    presence_penalty: float | None = None,
+    seed: int = 42,
     api_key: str | None = None,
     self_repair: int = 0,
     concurrency: int = 1,
@@ -1011,6 +1014,9 @@ def run_hard_live(
                 messages=messages,
                 max_tokens=max_tokens,
                 temperature=temperature,
+                top_p=top_p,
+                presence_penalty=presence_penalty,
+                seed=seed,
                 api_key=api_key,
                 retries=retries,
             )
@@ -1227,6 +1233,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--top-p", type=float, default=None, help="Optional top_p (e.g. 0.95 for Qwen4 thinking mode)")
+    ap.add_argument("--presence-penalty", type=float, default=None, help="Optional presence_penalty (e.g. 0.2 to prevent thinking loops)")
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--self-repair", type=int, default=0, help="Syntax-only repair turns (never leaks engine results)")
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--retries", type=int, default=2)
@@ -1367,6 +1376,9 @@ def main(argv: list[str] | None = None) -> int:
                 suite_name=suite_name,
                 max_tokens=args.max_tokens,
                 temperature=args.temperature,
+                top_p=args.top_p,
+                presence_penalty=args.presence_penalty,
+                seed=args.seed,
                 api_key=args.api_key,
                 self_repair=args.self_repair,
                 concurrency=args.concurrency,

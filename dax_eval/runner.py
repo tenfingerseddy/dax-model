@@ -45,18 +45,25 @@ def _chat_completion_with_usage(
     timeout_s: float = 180.0,
     retries: int = 2,
     retry_base_s: float = 0.5,
+    top_p: float | None = None,
+    presence_penalty: float | None = None,
+    seed: int = 42,
 ) -> tuple[str, float, int]:
     """Send one OpenAI-compatible /v1/chat/completions request with transient retries.
 
     Returns (content, elapsed_ms, completion_tokens).
     """
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": temperature,
-        "seed": 42,
+        "seed": seed,
     }
+    if top_p is not None:
+        payload["top_p"] = top_p
+    if presence_penalty is not None:
+        payload["presence_penalty"] = presence_penalty
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -73,6 +80,9 @@ def _chat_completion_with_usage(
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             msg = body["choices"][0]["message"]
             content = (msg.get("content") or "").strip()
+            reasoning = (msg.get("reasoning_content") or "").strip()
+            if not content and reasoning:
+                content = f"<think>{reasoning}"
             usage = body.get("usage") or {}
             comp_tokens = int(usage.get("completion_tokens") or 0)
             return content, elapsed_ms, comp_tokens

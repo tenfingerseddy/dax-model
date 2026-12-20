@@ -20,6 +20,19 @@ This report records blind Pass@1 scores for all four open-weight reference model
 | **dax-model Qwen3-4B Starter** | **0/18 (0.0%)** | **0/24 (0.0%)** | `50.0%` | `38.9%` | `100% / 100%` | `9/42` | 3.5 s (69.5 tok/s) |
 | **Qwen3-4B (untrained base)** | **0/18 (0.0%)** | **0/24 (0.0%)** | `25.0%` | `16.7%` | `100% / 100%` | `28/42` | 64.0 s (64.3 tok/s) |
 
+## Zero-retrain uncapped thinking shootout (2026-12-20)
+
+Greedy decoding (`temperature = 0.0`) with a hard `4,096`-token cap caused `34/42` thinking cutoffs on untrained `Qwen4-35B-A3B` base, even though it passed `7/8` (`87.5%`) of the prompts it completed. Re-running with `llama-server --jinja --reasoning-budget 4096` and official thinking sampling (`temperature = 0.6`, `top_p = 0.95`, `top_k = 20`, `presence_penalty = 0.2`, `max_tokens = 6144`, `-c 24576`) eliminated cutoffs completely (`0/84`) and more than doubled the best open-weight score before any v4 retraining:
+
+| Model (`--reasoning-budget 4096`) | Hard v2 (18) | Hard v1 (24) | Total (42) | v1 / v2 Gate 1 Syntax | v1 False Fix / Answer | Cutoffs (42) | L4 Speed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Qwen4-35B-A3B GSQ-RCO Q3_K` (`k=8`, `Apache-2.0`)** | **4/18 (22.2%)** | **9/24 (37.5%)** | **13/42 (31.0%)** | `91.7% / 77.8%` | `50% / 0%` | `0/42` | `45.9 tok/s` (`20.7 GiB`) |
+| **`Nemotron-Labs-Cascade-3-30B-A3B` (`Q4_K_M`, `OpenMDW-1.1`)** | **1/18 (5.6%)** | **4/24 (16.7%)** | **5/42 (11.9%)** | `37.5% / 22.2%` | `50% / 50%` | `0/42` | `38.1 tok/s` (`26.4 GiB`) |
+
+Key findings from the shootout:
+- **`Qwen4-35B-A3B GSQ-RCO Q3_K` (`k=8`) is the clear open-weight leader:** Beats `Cascade-3-30B-A3B` by `2.6x` (`13/42` vs `5/42`), beats our old `LoRA v3` (`5/42`) by `+19.1 pp` with zero retraining, clears `2/3` of the full 100-measure + 6-UDF enterprise repo blast-radius tasks (`V2-REPO-*`), and keeps `0%` false answers across all 3 abstention tasks (`FABLE-07`, `FRONTIER-06`, `V2-FABLE-06`).
+- **Flagship focus going forward:** Active hill-climbing now focuses exclusively on `Qwen4-35B-A3B` (leaving 4B archived as a historical edge reference).
+
 ## Honest findings and v4 training lessons
 
 1. **Zero saturation for open-weight models:** Every open-weight model tested (4B dense and 35B-A3B MoE, trained and untrained) scores between `0%` and `21%` on live-engine `DAX-Bench Hard v1/v2`. The benchmark gives the community real, honest headroom.
