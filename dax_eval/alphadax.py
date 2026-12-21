@@ -664,10 +664,12 @@ def run_alphadax_live(
     external_syntax_fn: ExternalSyntaxFn | None = None,
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
+    studio_inspect: bool = False,
+    candidates_out: Path | None = None,
     checkpoint_path: Path | None = None,
     resume: bool = False,
 ) -> dict[str, Any]:
-    """Run AlphaDAX (N diverse candidates + live compile repair + MBR-Exec clustering) on DAX-Bench Hard."""
+    """Run AlphaDAX (N diverse candidates + live compile repair + optional live Studio self-inspect + MBR-Exec)."""
     schema_dims = infer_generic_probe_dims(schema_text)
     done_by_id: dict[str, dict[str, Any]] = {}
     if resume and checkpoint_path and checkpoint_path.is_file():
@@ -680,6 +682,16 @@ def run_alphadax_live(
             pass
 
     order = {it["id"]: idx for idx, it in enumerate(items)}
+    saved_cands: dict[str, Any] = {}
+
+    def _json_safe(obj: Any) -> Any:
+        if isinstance(obj, tuple):
+            return [_json_safe(x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: _json_safe(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_json_safe(x) for x in obj]
+        return obj
 
     def _save() -> None:
         if checkpoint_path is None:
@@ -788,6 +800,25 @@ def run_alphadax_live(
                                     "Performance anti-pattern detected (inline SUMMARIZE agg or FILTER over full fact table). "
                                     "Use ADDCOLUMNS(SUMMARIZE(...)) and column filters."
                                 ]
+                            elif compiled and studio_inspect and attempt == 0 and attempt < repair_turns:
+                                anoms = detect_probe_anomalies(
+                                    sig,
+                                    has_inf_nan=has_inf,
+                                    all_blank=all_blk,
+                                    antipatterns=ap_cnt,
+                                    is_perf_task=is_perf,
+                                    has_baseline=has_base,
+                                    baseline_sig=baseline_sig,
+                                )
+                                bprev = format_probe_preview(baseline_sig) if baseline_sig else None
+                                fb_inspect = build_studio_inspection_feedback(action, sig, anoms, baseline_preview=bprev)
+                                msgs = [
+                                    dict(base_msgs[0]),
+                                    {"role": "user", "content": base_msgs[1]["content"] + hint},
+                                    {"role": "assistant", "content": raw},
+                                    {"role": "user", "content": fb_inspect},
+                                ]
+                                continue
                         else:
                             compiled = True
 
@@ -826,6 +857,7 @@ def run_alphadax_live(
                 "all_blank": all_blk,
                 "raw": raw,
             })
+            saved_cands[f"{item['id']}__k{k}"] = _json_safe(candidates[-1])
 
         winner = select_mbr_exec_winner(
             candidates, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf
@@ -849,13 +881,15 @@ def run_alphadax_live(
         res["completion_tokens"] = tot_toks
         done_by_id[item["id"]] = res
         _save()
+        if candidates_out is not None:
+            candidates_out.write_text(json.dumps(saved_cands, indent=2) + "\n", encoding="utf-8")
 
     ordered = sorted(done_by_id.values(), key=lambda r: order.get(r["id"], 999999))
     return summarize_hard_results(
         ordered,
-        mode="alphadax_live",
+        mode="alphadax_studio_live" if studio_inspect else "alphadax_live",
         suite_name=suite_name,
-        model=f"{model} [AlphaDAX N={n_samples} R={repair_turns}]",
+        model=f"{model} [AlphaDAX{'-Studio' if studio_inspect else ''} N={n_samples} R={repair_turns}]",
         self_repair=repair_turns,
         repair_engine_errors=True,
         engine_verified=True,
@@ -863,8 +897,136 @@ def run_alphadax_live(
     )
 
 
+def run_alphadax_debate_live(
+    items: list[dict[str, Any]],
+    *,
+    schema_text: str,
+    cands_a: dict[str, dict[str, Any]],
+    cands_b: dict[str, dict[str, Any]],
+    base_url: str,
+    model: str,
+    workspace_id: str,
+    dataset_id: str,
+    suite_name: str = "dax_bench_hard_v1",
+    max_tokens: int = 5120,
+    temperature: float = 0.35,
+    seed: int = 77,
+    api_key: str | None = None,
+    access_token: str | None = None,
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+    syntax_checker_cmd: str | None = None,
+    prune_context: bool = True,
+) -> dict[str, Any]:
+    """Run Cross-Family Execution-Diff Debate: consensus fast-path + live pairwise arbitration."""
+    schema_dims = infer_generic_probe_dims(schema_text)
+    records: list[dict[str, Any]] = []
+
+    for idx, item in enumerate(items):
+        iid = item["id"]
+        has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
+        is_perf = "optimi" in str(item.get("prompt") or "").lower() or "slow" in str(item.get("prompt") or "").lower()
+        baseline_sig = None
+        baseline_preview = None
+        if has_base:
+            bprobes = (
+                build_generic_probe_queries(item, "fix", item["baseline_dax"], None, None, schema_dims)
+                if item.get("baseline_dax")
+                else build_generic_probe_queries(
+                    item, "patch_measures", None, dict(item.get("baseline_measures") or {}),
+                    dict(item.get("baseline_functions") or {}) or None, schema_dims,
+                )
+            )
+            if bprobes:
+                bok, bsig, _, _, _, _ = execute_candidate_probes(
+                    bprobes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                )
+                if bok:
+                    baseline_sig = bsig
+                    baseline_preview = format_probe_preview(bsig)
+
+        ca = dict(cands_a.get(iid) or cands_a.get(f"{iid}__k0") or {"action": "parse_error", "compiled": False, "sig": None})
+        cb = dict(cands_b.get(iid) or cands_b.get(f"{iid}__k0") or {"action": "parse_error", "compiled": False, "sig": None})
+        ca["sig"] = deserialize_sig(ca.get("sig"))
+        cb["sig"] = deserialize_sig(cb.get("sig"))
+
+        same_restraint = ca.get("action") in ("keep_baseline", "abstain_missing_schema") and ca.get("action") == cb.get("action")
+        same_exec = bool(ca.get("compiled") and cb.get("compiled") and ca.get("sig") is not None and ca.get("sig") == cb.get("sig") and not ca.get("has_inf_nan"))
+
+        if same_restraint or same_exec:
+            winner = select_mbr_exec_winner([ca, cb], baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf)
+            winner["debate_mode"] = "consensus_fastpath"
+        else:
+            first, second = (ca, cb) if (idx % 2 == 0) else (cb, ca)
+            msgs = build_debate_messages(
+                item, schema_text, first, second, baseline_preview=baseline_preview, prune_context=prune_context
+            )
+            chosen: dict[str, Any] | None = None
+            for attempt in range(2):
+                raw, _, _ = _chat_completion_with_usage(
+                    base_url=base_url, model=model, messages=msgs, max_tokens=max_tokens,
+                    temperature=max(0.2, temperature - 0.1 * attempt), seed=seed + idx + attempt, api_key=api_key,
+                )
+                act, dax, meas, fns, why = extract_hard_candidate_v2(raw)
+                comp_ok, sig, eng_ms, has_inf, all_blk, ap_cnt = False, None, 0.0, False, True, 0
+                issues: list[str] = []
+                if act in ("keep_baseline", "abstain_missing_schema"):
+                    comp_ok = True
+                elif act == "parse_error":
+                    issues = ["Return ONE valid JSON object with action, dax/measures/functions, and why."]
+                else:
+                    issues = _syntax_only_repair_issues(act, dax, meas, external_syntax_fn, functions=fns)
+                    if not issues:
+                        probes = build_generic_probe_queries(item, act, dax, meas, fns, schema_dims)
+                        if probes:
+                            comp_ok, sig, eng_ms, has_inf, all_blk, err_msg = execute_candidate_probes(
+                                probes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                            )
+                            if not comp_ok and err_msg:
+                                issues = [f"Tabular Engine compile error: {err_msg}"]
+                        else:
+                            comp_ok = True
+                if comp_ok:
+                    chosen = {
+                        "action": act, "dax": dax, "measures": meas, "functions": fns, "why": why,
+                        "compiled": True, "sig": sig, "engine_ms": eng_ms, "antipatterns": ap_cnt,
+                        "has_inf_nan": has_inf, "all_blank": all_blk, "debate_mode": "arbitrator_compiled",
+                    }
+                    break
+                if attempt == 0:
+                    keep_note = f"Keep the EXACT same JSON 'action' value ('{act}') as your previous turn. " if act != "parse_error" else ""
+                    msgs = list(msgs) + [
+                        {"role": "assistant", "content": raw},
+                        {"role": "user", "content": f"Fix these compile errors. {keep_note}\n" + "\n".join(f"- {m}" for m in issues)},
+                    ]
+            winner = chosen or {
+                **select_mbr_exec_winner([ca, cb], baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf),
+                "debate_mode": "fallback_compiled_ab",
+            }
+
+        res = grade_hard_item(
+            item, winner["action"], winner.get("dax"),
+            measures=winner.get("measures"), functions=winner.get("functions"),
+            workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token,
+            external_syntax_fn=external_syntax_fn, run_engine=True,
+        )
+        res["debate_mode"] = winner.get("debate_mode", "")
+        records.append(res)
+
+    return summarize_hard_results(
+        records,
+        mode="alphadax_debate_live",
+        suite_name=suite_name,
+        model=f"AlphaDAX-Debate ({model})",
+        self_repair=2,
+        repair_engine_errors=True,
+        engine_verified=True,
+        syntax_checker_cmd=syntax_checker_cmd,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="AlphaDAX: Execution-clustered MBR-Exec + compiler-in-the-loop DAX solver.")
+    ap = argparse.ArgumentParser(description="AlphaDAX: Execution-clustered MBR-Exec + Studio self-inspect + Cross-Family Debate solver.")
+    ap.add_argument("--mode", choices=("search", "debate"), default="search")
     ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
     ap.add_argument("--schema", type=Path, default=None)
     ap.add_argument("--workspace-id", default=os.environ.get("DAX_HARD_WORKSPACE_ID"), required=False)
@@ -875,6 +1037,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--n-samples", type=int, default=4)
     ap.add_argument("--repair-turns", type=int, default=2)
+    ap.add_argument("--studio-inspect", action="store_true", help="Show compiled candidates their live 5-slice output for self-verification")
+    ap.add_argument("--save-candidates", type=Path, default=None, help="Save evaluated candidates JSON for downstream AlphaDAX-Debate")
+    ap.add_argument("--cand-a", type=Path, default=None, help="Family A saved candidates JSON (for --mode debate)")
+    ap.add_argument("--cand-b", type=Path, default=None, help="Family B saved candidates JSON (for --mode debate)")
     ap.add_argument("--max-tokens", type=int, default=6144)
     ap.add_argument("--temperature", type=float, default=0.65)
     ap.add_argument("--top-p", type=float, default=0.95)
@@ -910,29 +1076,54 @@ def main(argv: list[str] | None = None) -> int:
         syntax_label = args.syntax_checker_cmd
 
     try:
-        summary = run_alphadax_live(
-            items,
-            schema_text=schema_text,
-            base_url=args.base_url,
-            model=args.model,
-            workspace_id=args.workspace_id,
-            dataset_id=args.dataset_id,
-            suite_name=str(suite.get("suite") or args.suite.stem),
-            n_samples=args.n_samples,
-            repair_turns=args.repair_turns,
-            max_tokens=args.max_tokens,
-            temperature=args.temperature,
-            top_p=args.top_p,
-            presence_penalty=args.presence_penalty,
-            seed=args.seed,
-            api_key=args.api_key,
-            access_token=args.access_token,
-            external_syntax_fn=ext_fn,
-            syntax_checker_cmd=syntax_label,
-            prune_context=not args.no_prune_context,
-            checkpoint_path=args.out,
-            resume=args.resume,
-        )
+        if args.mode == "debate":
+            if not args.cand_a or not args.cand_b:
+                raise SystemExit("--cand-a and --cand-b are required for --mode debate.")
+            summary = run_alphadax_debate_live(
+                items,
+                schema_text=schema_text,
+                cands_a=json.loads(args.cand_a.read_text(encoding="utf-8")),
+                cands_b=json.loads(args.cand_b.read_text(encoding="utf-8")),
+                base_url=args.base_url,
+                model=args.model,
+                workspace_id=args.workspace_id,
+                dataset_id=args.dataset_id,
+                suite_name=str(suite.get("suite") or args.suite.stem),
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                seed=args.seed,
+                api_key=args.api_key,
+                access_token=args.access_token,
+                external_syntax_fn=ext_fn,
+                syntax_checker_cmd=syntax_label,
+                prune_context=not args.no_prune_context,
+            )
+        else:
+            summary = run_alphadax_live(
+                items,
+                schema_text=schema_text,
+                base_url=args.base_url,
+                model=args.model,
+                workspace_id=args.workspace_id,
+                dataset_id=args.dataset_id,
+                suite_name=str(suite.get("suite") or args.suite.stem),
+                n_samples=args.n_samples,
+                repair_turns=args.repair_turns,
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                presence_penalty=args.presence_penalty,
+                seed=args.seed,
+                api_key=args.api_key,
+                access_token=args.access_token,
+                external_syntax_fn=ext_fn,
+                syntax_checker_cmd=syntax_label,
+                prune_context=not args.no_prune_context,
+                studio_inspect=args.studio_inspect,
+                candidates_out=args.save_candidates,
+                checkpoint_path=args.out,
+                resume=args.resume,
+            )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({k: v for k, v in summary.items() if k != "records"}))
