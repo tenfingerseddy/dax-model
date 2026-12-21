@@ -138,3 +138,19 @@ def test_execution_diff_and_debate_messages_highlight_disagreements() -> None:
     assert len(msgs) == 2
     assert "Option A" in msgs[1]["content"] and "Option B" in msgs[1]["content"]
     assert "empty|NONE" in msgs[1]["content"]
+
+
+def test_studio_feedback_and_mbr_block_keep_baseline_without_baseline() -> None:
+    sig = (("union5", canonicalize_table([{"[slice]": "grand", "[k]": "ALL", "[v]": 10.0}])),)
+    fb_no_base = build_studio_inspection_feedback("author", sig, [], has_baseline=False)
+    assert "NEVER use keep_baseline" in fb_no_base
+    # Impossible keep_baseline votes must not beat a compiled author candidate when has_baseline=False
+    w = select_mbr_exec_winner(
+        [
+            {"action": "keep_baseline", "dax": None, "compiled": True, "sig": None, "engine_ms": 0.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False},
+            {"action": "keep_baseline", "dax": None, "compiled": True, "sig": None, "engine_ms": 0.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False},
+            {"action": "author", "dax": "SUM(Sales[Quantity])", "compiled": True, "sig": sig, "engine_ms": 50.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False},
+        ],
+        has_baseline=False,
+    )
+    assert w["action"] == "author"

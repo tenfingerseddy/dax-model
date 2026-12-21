@@ -335,6 +335,19 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                     f"chain conditions with '{op}' instead."
                 )
 
+    if re.search(r"\bNOT\s+IN\b", cleaned, re.IGNORECASE):
+        traps.append(
+            "sql_not_in: 'NOT IN' is SQL syntax and invalid in DAX; write 'NOT (expr IN {...})' instead."
+        )
+
+    for args in _iter_call_args(cleaned, "SELECTCOLUMNS"):
+        # Note: string literals like "Name" are stripped to "" in `cleaned`, so count raw comma slots!
+        if len(args) == 2 and all(args):
+            traps.append(
+                "selectcolumns_missing_name: SELECTCOLUMNS() requires pairs of (\"Name\", expr) after the table argument "
+                "(expected at least 3 arguments, got 2)."
+            )
+
     return traps
 
 

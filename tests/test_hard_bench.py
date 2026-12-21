@@ -898,14 +898,36 @@ def test_compile_traps_preflight_catches_all_five_tabular_engine_errors() -> Non
     assert any("unresolved_dax_func(NOTBLANK)" in t for t in check_dax_compile_traps("IF(NOTBLANK([Net Sales]), 1, 0)"))
     assert any("isempty_on_column" in t for t in check_dax_compile_traps("FILTER('Sales', NOT ISEMPTY('Sales'[ShipDate]))"))
     assert any("multi_arg_or" in t for t in check_dax_compile_traps("OR(A = 1, B = 2, C = 3)"))
+    assert any("sql_not_in" in t for t in check_dax_compile_traps("FILTER('Product', 'Product'[ProductKey] NOT IN ExcludedKeys)"))
+    assert any("selectcolumns_missing_name" in t for t in check_dax_compile_traps("SELECTCOLUMNS(StartingSet, 'Product'[Color])"))
     assert check_dax_compile_traps("ISEMPTY('Sales')") == []
     assert check_dax_compile_traps("OR(A = 1, B = 2)") == []
+    assert check_dax_compile_traps('SELECTCOLUMNS(StartingSet, "Color", \'Product\'[Color])') == []
 
     # Zero false positives on valid DAX patterns (2-arg MAX/MIN, same-table multi-column REMOVEFILTERS, bare column SUM)
     assert check_dax_compile_traps("MAX(0, [Net Sales])") == []
     assert check_dax_compile_traps("MIN(1, [Margin %])") == []
     assert check_dax_compile_traps("CALCULATE([Net Sales], REMOVEFILTERS('Product'[Color], 'Product'[Brand]))") == []
     assert check_dax_compile_traps("SUM('Sales'[Quantity])") == []
+
+
+def test_extract_hard_candidate_handles_literal_newlines_and_double_escaped_dax() -> None:
+    from dax_eval.hard_runner import extract_hard_candidate_v2
+
+    raw_literal = '```json\n{"action": "author", "dax": "VAR x = 1\nRETURN x", "why": "ok"}\n```'
+    act, dax, _, _, _ = extract_hard_candidate_v2(raw_literal)
+    assert act == "author"
+    assert dax == "VAR x = 1\nRETURN x"
+
+    raw_dbl = '{"action": "author", "dax": "VAR x = 1\\\\nRETURN x", "why": "ok"}'
+    act2, dax2, _, _, _ = extract_hard_candidate_v2(raw_dbl)
+    assert act2 == "author"
+    assert dax2 == "VAR x = 1\nRETURN x"
+
+    raw_meas = '{"action": "patch_measures", "dax": null, "measures": {"Sales\'[Matched Budget]": "SUM(Budget[BudgetAmount])"}, "why": "fix"}'
+    act3, _, meas3, _, _ = extract_hard_candidate_v2(raw_meas)
+    assert act3 == "patch_measures"
+    assert meas3 == {"Matched Budget": "SUM(Budget[BudgetAmount])"}
 
 
 def test_compile_traps_zero_false_positives_across_all_142_gold_benchmarks() -> None:

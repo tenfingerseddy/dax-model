@@ -310,6 +310,7 @@ def build_studio_inspection_feedback(
     anomalies: list[str],
     *,
     baseline_preview: str | None = None,
+    has_baseline: bool = False,
 ) -> str:
     """Build a non-leaking Live Tabular Studio execution-inspection turn for semantic self-verification."""
     preview = format_probe_preview(sig)
@@ -320,9 +321,15 @@ def build_studio_inspection_feedback(
         parts.append(f"For comparison, the unmodified baseline measure outputs:\n{baseline_preview}")
     if anomalies:
         parts.append("Automated execution checks flagged:\n" + "\n".join(f"- {a}" for a in anomalies))
+    keep_clause = ", or whether action should be 'keep_baseline'" if has_baseline else ""
+    override_clause = (
+        "unless keep_baseline/abstain_missing_schema is genuinely warranted"
+        if has_baseline
+        else "unless abstain_missing_schema is genuinely warranted; NEVER use keep_baseline when no baseline measure was given"
+    )
     parts.append(
-        f"Carefully verify these live numbers against every requirement in the prompt (Grand Total behavior, BLANK vs 0, orphan/unknown rows, inactive relationships, calculation group precedence, or whether action should be 'keep_baseline'). "
-        f"If the numbers look wrong, fix the DAX now; if already exact, return the verified JSON object (keep action='{action}' unless keep_baseline/abstain_missing_schema is genuinely warranted). Reply with ONE valid JSON object only."
+        f"Carefully verify these live numbers against every requirement in the prompt (Grand Total behavior, BLANK vs 0, orphan/unknown rows, inactive relationships, calculation group precedence{keep_clause}). "
+        f"If the numbers look wrong, fix the DAX now; if already exact, return the verified JSON object (keep action='{action}' {override_clause}). Reply with ONE valid JSON object only."
     )
     return "\n\n".join(parts)
 
@@ -457,9 +464,9 @@ def select_mbr_exec_winner(
     if not candidates:
         return {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "no_candidates"}
 
-    # Separate valid restraint votes vs compiled DAX candidates
+    # Separate valid restraint votes vs compiled DAX candidates (ignore impossible keep_baseline when no baseline exists)
     abstain_votes = [c for c in candidates if c["action"] == "abstain_missing_schema"]
-    keep_votes = [c for c in candidates if c["action"] == "keep_baseline"]
+    keep_votes = [c for c in candidates if c["action"] == "keep_baseline" and has_baseline]
     compiled_dax = [
         c for c in candidates
         if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
@@ -583,7 +590,7 @@ def select_cross_family_mbr_winner(
         return {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "no_candidates"}
 
     abstain_votes = [c for c in flat if c["action"] == "abstain_missing_schema"]
-    keep_votes = [c for c in flat if c["action"] == "keep_baseline"]
+    keep_votes = [c for c in flat if c["action"] == "keep_baseline" and has_baseline]
     compiled_dax = [
         c for c in flat
         if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
@@ -811,7 +818,9 @@ def run_alphadax_live(
                                     baseline_sig=baseline_sig,
                                 )
                                 bprev = format_probe_preview(baseline_sig) if baseline_sig else None
-                                fb_inspect = build_studio_inspection_feedback(action, sig, anoms, baseline_preview=bprev)
+                                fb_inspect = build_studio_inspection_feedback(
+                                    action, sig, anoms, baseline_preview=bprev, has_baseline=has_base
+                                )
                                 msgs = [
                                     dict(base_msgs[0]),
                                     {"role": "user", "content": base_msgs[1]["content"] + hint},

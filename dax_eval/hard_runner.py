@@ -106,7 +106,7 @@ def wilson_ci_95(passed: int, total: int) -> tuple[float, float]:
     return round(lo, 1), round(hi, 1)
 
 
-_MEAS_KEY_RE = re.compile(r"^(?:'[^']+'|[A-Za-z_][A-Za-z0-9_ ]*)?\[([^\[\]]+)\]$")
+_MEAS_KEY_RE = re.compile(r"^(?:'[^']*'?|[A-Za-z_][A-Za-z0-9_ ]*'?)?\[([^\[\]]+)\]$")
 
 
 def _normalize_measure_key(key: str) -> str:
@@ -114,6 +114,13 @@ def _normalize_measure_key(key: str) -> str:
     s = str(key).strip()
     m = _MEAS_KEY_RE.match(s)
     return m.group(1).strip() if m else s
+
+
+def _unescape_double_escaped_dax(expr: str) -> str:
+    """Convert literal '\\n'/'\\t' sequences into real newlines when a model double-escaped DAX inside JSON."""
+    if "\n" not in expr and "\\n" in expr:
+        expr = expr.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    return expr
 
 
 def extract_hard_candidate(raw_text: str) -> tuple[str, str | None, dict[str, str] | None, str]:
@@ -131,7 +138,7 @@ def extract_hard_candidate_v2(
     if re.search(r"<think\b", text, flags=re.IGNORECASE):
         return "parse_error", None, None, None, "truncated_thinking"
 
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(strict=False)
     objs: list[dict[str, Any]] = []
     idx = 0
     n = len(text)
@@ -159,7 +166,7 @@ def extract_hard_candidate_v2(
     measures: dict[str, str] | None = None
     if isinstance(raw_measures, dict):
         measures = {
-            _normalize_measure_key(k): strip_measure_header(str(v))
+            _normalize_measure_key(k): strip_measure_header(_unescape_double_escaped_dax(str(v)))
             for k, v in raw_measures.items()
             if v is not None
         }
@@ -167,18 +174,18 @@ def extract_hard_candidate_v2(
     raw_funcs = chosen.get("functions")
     functions: dict[str, str] | None = None
     if isinstance(raw_funcs, dict):
-        functions = {str(k).strip(): str(v).strip() for k, v in raw_funcs.items() if v is not None}
+        functions = {str(k).strip(): _unescape_double_escaped_dax(str(v)).strip() for k, v in raw_funcs.items() if v is not None}
 
     dax_raw = chosen.get("dax")
     if isinstance(dax_raw, dict) and measures is None:
         measures = {
-            _normalize_measure_key(k): strip_measure_header(str(v))
+            _normalize_measure_key(k): strip_measure_header(_unescape_double_escaped_dax(str(v)))
             for k, v in dax_raw.items()
             if v is not None
         }
         dax = None
     elif dax_raw is not None:
-        dax_str = str(dax_raw).strip()
+        dax_str = _unescape_double_escaped_dax(str(dax_raw)).strip()
         dax = dax_str if action == "author_query" else strip_measure_header(dax_str)
     else:
         dax = None
