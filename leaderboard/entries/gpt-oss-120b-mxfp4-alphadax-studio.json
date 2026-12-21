@@ -1,0 +1,106 @@
+{
+  "id": "gpt-oss-120b-mxfp4-alphadax-studio",
+  "model_name": "gpt-oss-120b MXFP4 (medium, AlphaDAX-Studio)",
+  "model_url": "https://huggingface.co/ggml-org/gpt-oss-120b-GGUF",
+  "base_model": "openai/gpt-oss-120b",
+  "artifact_type": "base",
+  "params_total_b": 117.0,
+  "params_active_b": 5.1,
+  "size_class": "flagship",
+  "quant": "MXFP4",
+  "license": "Apache-2.0",
+  "hardware": "NVIDIA L4 24 GB + 52 GiB RAM (ncmoe=25)",
+  "runtime": "llama.cpp (medium effort, AlphaDAX-Studio live 5-slice inspect)",
+  "date": "2026-12-21",
+  "contributor": "@tenfingerseddy",
+  "verification": "community_submitted",
+  "benchmark_suite": "dax_bench_hard_v2",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "dax_bench_hard_v1_passed": 10,
+    "dax_bench_hard_v1_total": 24,
+    "dax_bench_hard_v2_passed": 2,
+    "dax_bench_hard_v2_total": 18,
+    "l1_certified": null,
+    "l2_certified": null,
+    "syntax_rate": 83.33,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": 88.89,
+    "false_fix_rate": 100.0,
+    "false_answer_rate": 0.0,
+    "median_latency_ms": 1904.1,
+    "tok_per_sec": 15.03,
+    "ram_gib": 62.0,
+    "parser_verified": true,
+    "engine_verified": true,
+    "by_family": {
+      "enterprise_100m_repo_debug": {
+        "total": 3,
+        "passed": 1
+      },
+      "restraint_keep_baseline": {
+        "total": 1,
+        "passed": 0
+      },
+      "catalogue_pool": {
+        "total": 1,
+        "passed": 0
+      },
+      "segment_dispatch": {
+        "total": 1,
+        "passed": 0
+      },
+      "cross_order_dispersion": {
+        "total": 1,
+        "passed": 0
+      },
+      "returning_account_close": {
+        "total": 1,
+        "passed": 0
+      },
+      "repeat_buyer_leaders": {
+        "total": 1,
+        "passed": 0
+      },
+      "order_coverage_rollup": {
+        "total": 1,
+        "passed": 0
+      },
+      "multi_measure_budget_margin_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "calc_group_scale_time_qualification_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "author_query_udf_store_scorecard": {
+        "total": 1,
+        "passed": 0
+      },
+      "author_query_inventory_carry_forward_risk": {
+        "total": 1,
+        "passed": 0
+      },
+      "restraint_keep_baseline_measure_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "impossible_grain_abstention_part_month_budget": {
+        "total": 1,
+        "passed": 1
+      },
+      "vertipaq_perf_optimization": {
+        "total": 1,
+        "passed": 0
+      },
+      "dax_query_and_udf": {
+        "total": 1,
+        "passed": 0
+      }
+    }
+  },
+  "reproduce_cmd": "dax-alphadax --suite benchmarks/hard/dax_bench_hard_v2.json --n-samples 1 --repair-turns 2 --max-tokens 5120",
+  "notes": "Hard v1: 6/24 blind -> 10/24 (41.7%) AlphaDAX-Studio; Hard v2: 1/18 blind -> 2/18 (11.1%, pre-2026 training lacked DAX UDF syntax)."
+}

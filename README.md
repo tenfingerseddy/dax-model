@@ -82,6 +82,10 @@ python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model 
 
 # 5. Submit your benchmarked model to the community leaderboard (see CONTRIBUTING.md)
 python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name "My DAX Model" ... --write-leaderboard
+
+# 6. Run AlphaDAX live execution-clustered search or the autonomous DAX Studio REPL agent on Fabric
+dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --out alphadax.json
+dax-agent --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-trajectories 3 --max-steps 6 --out repl.json
 ```
 
 Every gold and baseline expression in `benchmarks/dax_bench_100.json` (120/120 formulas) parses with zero diagnostics in sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).

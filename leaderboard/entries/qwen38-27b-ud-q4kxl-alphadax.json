@@ -1,0 +1,122 @@
+{
+  "id": "qwen38-27b-ud-q4kxl-alphadax",
+  "model_name": "Qwen3.8-27B UD-Q4_K_XL (rb1536, AlphaDAX N=3)",
+  "model_url": "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF",
+  "base_model": "Qwen/Qwen3.8-27B",
+  "artifact_type": "base",
+  "params_total_b": 27.0,
+  "params_active_b": 27.0,
+  "size_class": "flagship",
+  "quant": "UD-Q4_K_XL",
+  "license": "Apache-2.0",
+  "hardware": "NVIDIA L4 24 GB (16.45 GiB VRAM)",
+  "runtime": "llama.cpp (rb1536, AlphaDAX N=3 R=2)",
+  "date": "2026-12-21",
+  "contributor": "@tenfingerseddy",
+  "verification": "community_submitted",
+  "benchmark_suite": "dax_bench_hard_v1",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "dax_bench_hard_v1_passed": 6,
+    "dax_bench_hard_v1_total": 24,
+    "dax_bench_hard_v2_passed": null,
+    "dax_bench_hard_v2_total": null,
+    "l1_certified": null,
+    "l2_certified": null,
+    "syntax_rate": 87.5,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": 91.67,
+    "false_fix_rate": 100.0,
+    "false_answer_rate": 0.0,
+    "median_latency_ms": 1837.9,
+    "tok_per_sec": null,
+    "ram_gib": 16.45,
+    "parser_verified": true,
+    "engine_verified": true,
+    "by_family": {
+      "expanded_table_allexcept": {
+        "total": 1,
+        "passed": 0
+      },
+      "allselected_shadow_context": {
+        "total": 1,
+        "passed": 0
+      },
+      "auto_exist_summarizecolumns": {
+        "total": 1,
+        "passed": 0
+      },
+      "calculation_group_precedence_dynamic_format": {
+        "total": 1,
+        "passed": 0
+      },
+      "vertipaq_unknown_values_distinct_allnoblankrow": {
+        "total": 1,
+        "passed": 0
+      },
+      "many_to_many_weighted_allocation": {
+        "total": 1,
+        "passed": 0
+      },
+      "scd2_fx_weighted_nonadditive": {
+        "total": 1,
+        "passed": 0
+      },
+      "semi_additive_inventory_stockout": {
+        "total": 1,
+        "passed": 0
+      },
+      "window_rank_ties": {
+        "total": 1,
+        "passed": 0
+      },
+      "wrong_total_debugging": {
+        "total": 2,
+        "passed": 0
+      },
+      "dual_date_open_backlog": {
+        "total": 1,
+        "passed": 1
+      },
+      "fiscal_ytd_nonadditive": {
+        "total": 1,
+        "passed": 1
+      },
+      "restraint_keep_baseline": {
+        "total": 2,
+        "passed": 0
+      },
+      "impossible_grain_abstention": {
+        "total": 2,
+        "passed": 2
+      },
+      "parameter_threshold_blank": {
+        "total": 1,
+        "passed": 0
+      },
+      "window_and_modern_dax": {
+        "total": 2,
+        "passed": 0
+      },
+      "lineage_and_virtual_rels": {
+        "total": 1,
+        "passed": 1
+      },
+      "wrong_total_debug": {
+        "total": 1,
+        "passed": 1
+      },
+      "calc_group_recursion_and_bypass": {
+        "total": 1,
+        "passed": 0
+      },
+      "enterprise_boss_fight": {
+        "total": 1,
+        "passed": 0
+      }
+    }
+  },
+  "reproduce_cmd": "dax-alphadax --suite benchmarks/hard/dax_bench_hard_v1.json --n-samples 3 --repair-turns 2",
+  "notes": "Dense 27B hybrid model lifted from 5/24 (20.8%) blind Pass@1 to 6/24 (25.0%) with AlphaDAX N=3 R=2."
+}

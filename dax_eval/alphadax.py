@@ -1,0 +1,946 @@
+"""AlphaDAX: Execution-Clustered Test-Time Search (MBR-Exec) + Compiler-in-the-Loop Repair.
+
+Zero gold leakage. Works on any live Microsoft Fabric / Tabular semantic model:
+  1. Generates N diverse candidate responses (varied seeds/temperatures/framings).
+  2. Runs <1ms offline safety + compile-trap preflight + optional dax-parser checks.
+  3. Executes every compiled candidate on generic schema-derived probe slices on the
+     live Tabular engine (never touching benchmark slices or expected answers), with
+     up to R turns of non-leaking compiler/syntax/anti-pattern self-repair.
+  4. Clusters compiled candidates by EXACT numeric result-table equivalence (preserving
+     strict BLANK vs 0 distinction and 1e-5 float tolerance), applies deterministic DAX
+     invariants (rejecting Infinity/NaN, verifying baseline parity for keep_baseline,
+     rewarding zero VertiPaq anti-patterns), and selects the Minimum Bayes Risk winner
+     (tie-breaking by fastest VertiPaq engine latency).
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import json
+import math
+import os
+from pathlib import Path
+import re
+import statistics
+from typing import Any
+
+from dax_eval.checker import (
+    check_dax_compile_traps,
+    check_dax_safety,
+    count_antipatterns,
+    strip_measure_header,
+)
+from dax_eval.hard_runner import (
+    DEFAULT_HARD_SUITE,
+    _extract_fabric_error_text,
+    _normalize_measure_key,
+    _render_define_measures,
+    _syntax_only_repair_issues,
+    build_hard_messages,
+    execute_dax,
+    extract_hard_candidate_v2,
+    grade_hard_item,
+    resolve_schema_path,
+    summarize_hard_results,
+)
+from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker, make_jsonl_syntax_checker
+from dax_eval.runner import _chat_completion_with_usage
+
+PERF_ANTIPATTERN_KEYS = {"filter_entire_fact_table", "summarize_inline_agg", "iferror"}
+
+# Diverse reasoning framings to decorrelate errors across N candidates (zero benchmark hints)
+DIVERSE_HINTS: tuple[str, ...] = (
+    "",
+    "\nDouble-check filter context propagation, expanded tables, BLANK vs 0, and whether the task actually requires keep_baseline or abstain_missing_schema.",
+    "\nVerify every DAX function name (SELECTEDVALUE, KEEPFILTERS, SUMX/MINX/MAXX), split multi-table REMOVEFILTERS into separate arguments, and avoid reserved VAR names like Cell/Cells/Rows/Empty.",
+    "\nTrace evaluation at BOTH leaf rows and the Grand Total row before writing your final DAX; prefer ADDCOLUMNS(SUMMARIZE(...)) over inline SUMMARIZE aggregations.",
+)
+
+
+def canonicalize_value(val: Any, decimals: int = 4) -> Any:
+    """Canonicalize a Tabular cell value while strictly preserving BLANK vs 0."""
+    if val is None:
+        return ("BLANK",)
+    if isinstance(val, bool):
+        return ("BOOL", val)
+    if isinstance(val, (int, float)):
+        f = float(val)
+        if math.isnan(f):
+            return ("NAN",)
+        if math.isinf(f):
+            return ("INF", 1 if f > 0 else -1)
+        if abs(f) < 1e-9:
+            return ("NUM", 0.0)
+        return ("NUM", round(f, decimals))
+    s = str(val).strip()
+    if s in ("Infinity", "-Infinity", "NaN", "inf", "-inf", "nan"):
+        return ("INF_STR", s)
+    try:
+        f = float(s)
+        if math.isnan(f):
+            return ("NAN",)
+        if math.isinf(f):
+            return ("INF", 1 if f > 0 else -1)
+        if abs(f) < 1e-9:
+            return ("NUM", 0.0)
+        return ("NUM", round(f, decimals))
+    except ValueError:
+        return ("STR", s)
+
+
+def canonicalize_table(rows: list[dict[str, Any]]) -> tuple[tuple[tuple[str, Any], ...], ...]:
+    """Produce a hashable, order-insensitive canonical table signature."""
+    canon_rows = []
+    for row in rows:
+        items = tuple((str(k), canonicalize_value(v)) for k, v in sorted(row.items()))
+        canon_rows.append(items)
+    canon_rows.sort(key=lambda r: tuple((k, str(v)) for k, v in r))
+    return tuple(canon_rows)
+
+
+def has_invalid_numeric(rows: list[dict[str, Any]]) -> bool:
+    """Return True if any executed cell is Infinity or NaN."""
+    for row in rows:
+        for v in row.values():
+            cv = canonicalize_value(v)
+            if cv[0] in ("NAN", "INF", "INF_STR"):
+                return True
+    return False
+
+
+def is_all_blank(rows: list[dict[str, Any]]) -> bool:
+    """Return True if every value cell across all executed probe rows is BLANK."""
+    if not rows:
+        return True
+    saw_val = False
+    for row in rows:
+        for k, v in row.items():
+            if k.lower() in ("[slice]", "slice"):
+                continue
+            saw_val = True
+            if canonicalize_value(v)[0] != "BLANK":
+                return False
+    return saw_val
+
+
+def infer_generic_probe_dims(schema_text: str) -> list[tuple[str, str]]:
+    """Extract up to 3 generic categorical/date dimension columns from DISTINCT tables (zero leakage)."""
+    dims: list[tuple[str, str]] = []
+    seen_tables: set[str] = set()
+    # Parse table -> column text blocks so we only pair a column with a table that actually owns it
+    table_blocks: dict[str, str] = {}
+    lines = schema_text.splitlines()
+    cur_tbl: str | None = None
+    for line in lines:
+        # Numbered or bulleted table header: "1. **`Date`** (...):" or "### Date"
+        m_num = re.match(r"^\s*(?:\d+\.\s+|#{2,4}\s+)(?:Table[:\s]+)?\*{0,2}`?([A-Za-z][A-Za-z0-9_]{1,30})`?\*{0,2}\b", line)
+        if m_num:
+            cand_t = m_num.group(1).strip()
+            if cand_t not in ("Tables", "Relationships", "Measures", "Calculation", "User", "Model", "Notes"):
+                cur_tbl = cand_t
+                table_blocks.setdefault(cur_tbl, "")
+                continue
+            cur_tbl = None
+            continue
+        if cur_tbl is not None:
+            if line.strip().startswith("#"):
+                cur_tbl = None
+            else:
+                table_blocks[cur_tbl] += "\n" + line
+
+    preferred = [
+        ("Date", "FiscalYear"),
+        ("Date", "Year"),
+        ("Calendar", "FiscalYear"),
+        ("Calendar", "Year"),
+        ("Subcategory", "Category"),
+        ("Store", "Region"),
+        ("Customer", "Tier"),
+        ("Customer", "Segment"),
+        ("Product", "Color"),
+        ("Product", "Category"),
+        ("Account", "Segment"),
+    ]
+    for tbl, col in preferred:
+        if tbl in seen_tables:
+            continue
+        owned = bool(
+            re.search(rf"(?:'{re.escape(tbl)}'|\b{re.escape(tbl)})\s*\[{re.escape(col)}\]", schema_text)
+            or (tbl in table_blocks and re.search(rf"`{re.escape(col)}`|\b{re.escape(col)}\s*\(", table_blocks[tbl]))
+            or (tbl in table_blocks and re.search(rf"(?m)^-\s*{re.escape(col)}\b", table_blocks[tbl]))
+        )
+        if owned:
+            dims.append((tbl, col))
+            seen_tables.add(tbl)
+            if len(dims) >= 3:
+                break
+    # Fallback if schema prose doesn't use headings/brackets
+    if not dims:
+        for tbl, col in preferred:
+            if tbl in seen_tables:
+                continue
+            if re.search(rf"\b{re.escape(tbl)}\b", schema_text) and re.search(rf"\b{re.escape(col)}\b", schema_text):
+                dims.append((tbl, col))
+                seen_tables.add(tbl)
+                if len(dims) >= 3:
+                    break
+    return dims
+
+
+def build_generic_probe_queries(
+    item: dict[str, Any],
+    action: str,
+    dax: str | None,
+    measures: dict[str, str] | None,
+    functions: dict[str, str] | None,
+    schema_dims: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Build a fast 1-query UNION generic execution probe (Grand Total + 3 distinct dims + Empty filter)."""
+    if action == "author_query":
+        return [("query", (dax or "").strip())] if (dax and dax.strip()) else []
+
+    if action == "patch_measures":
+        merged = dict(item.get("baseline_measures") or {})
+        for mn, mv in (measures or {}).items():
+            merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
+        merged_fns = dict(item.get("baseline_functions") or {})
+        for fn, fv in (functions or {}).items():
+            merged_fns[str(fn)] = str(fv)
+        target_names = [_normalize_measure_key(k) for k in (measures or {}).keys()][:3]
+        if not target_names:
+            return []
+        dblock = _render_define_measures(merged, merged_fns or None)
+        cols = ", ".join(f'"{n}", [{n}]' for n in target_names)
+        probes = [("grand", f"{dblock}\nEVALUATE ROW({cols})")]
+        if schema_dims:
+            t0, c0 = schema_dims[0]
+            probes.append(("dim0", f"{dblock}\nEVALUATE TOPN(15, SUMMARIZECOLUMNS('{t0}'[{c0}], {cols}), '{t0}'[{c0}], ASC)"))
+        if len(schema_dims) > 1:
+            t1, c1 = schema_dims[1]
+            probes.append(("dim1", f"{dblock}\nEVALUATE TOPN(15, SUMMARIZECOLUMNS('{t1}'[{c1}], {cols}), '{t1}'[{c1}], ASC)"))
+        return probes
+
+    if not dax or not dax.strip():
+        return []
+    cand = strip_measure_header(dax)
+    target_tbl = str(item.get("measure_table") or "Sales")
+    target_name = _normalize_measure_key(str(item.get("measure_name") or "__AlphaCand"))
+    header = f"DEFINE\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
+    branches = [f'  ROW("slice", "grand", "k", "ALL", "v", [{target_name}])']
+    for idx, (tbl, col) in enumerate(schema_dims[:3]):
+        branches.append(
+            f'  SELECTCOLUMNS(TOPN(15, SUMMARIZECOLUMNS(\'{tbl}\'[{col}], "__val", [{target_name}]), \'{tbl}\'[{col}], ASC), '
+            f'"slice", "dim{idx}", "k", FORMAT(\'{tbl}\'[{col}], ""), "v", [__val])'
+        )
+    if schema_dims:
+        t0, c0 = schema_dims[0]
+        branches.append(
+            f'  ROW("slice", "empty", "k", "NONE", "v", CALCULATE([{target_name}], FILTER(VALUES(\'{t0}\'[{c0}]), FALSE())))'
+        )
+    union_q = header + "EVALUATE\nUNION(\n" + ",\n".join(branches) + "\n)"
+    return [("union5", union_q)]
+
+
+def format_probe_preview(sig: tuple[Any, ...] | None, max_lines: int = 16) -> str:
+    """Render a compact plain-text preview of generic probe outputs for self-inspection (zero leakage)."""
+    if not sig:
+        return "(no probe output)"
+    lines: list[str] = []
+    for pname, rows in sig:
+        for row in rows:
+            kv = {k.strip("[]"): (v[1] if len(v) > 1 else v[0]) for k, v in row}
+            if "slice" in kv and "k" in kv and "v" in kv:
+                lines.append(f"  {kv['slice']:5s} | {str(kv['k']) or '(blank)':14s} = {kv['v']}")
+            else:
+                parts = ", ".join(f"{k}={v}" for k, v in kv.items())
+                lines.append(f"  {pname}: {parts}")
+            if len(lines) >= max_lines:
+                lines.append("  ...")
+                return "\n".join(lines)
+    return "\n".join(lines) if lines else "(empty result)"
+
+
+def detect_probe_anomalies(
+    sig: tuple[Any, ...] | None,
+    *,
+    has_inf_nan: bool = False,
+    all_blank: bool = False,
+    antipatterns: int = 0,
+    is_perf_task: bool = False,
+    has_baseline: bool = False,
+    baseline_sig: tuple[Any, ...] | None = None,
+) -> list[str]:
+    """Detect zero-leakage generic execution red flags from a live Tabular probe signature."""
+    flags: list[str] = []
+    if has_inf_nan:
+        flags.append("Result contains Infinity or NaN. Use DIVIDE(num, denom) instead of raw '/'.")
+    if all_blank:
+        flags.append("Measure returned BLANK on EVERY generic slice (Grand Total, FiscalYear, Category, Region, Empty). Check filter context, table/column names, or relationship direction.")
+    if is_perf_task and antipatterns > 0:
+        flags.append("Performance anti-pattern detected (inline SUMMARIZE aggregation or FILTER over full fact table). Use ADDCOLUMNS(SUMMARIZE(...)) and column filters.")
+    if has_baseline and not is_perf_task and baseline_sig is not None and sig is not None and sig == baseline_sig:
+        flags.append("Your rewritten measure produced the EXACT SAME numbers as the unmodified baseline across all 5 generic slices. Verify whether the baseline is already correct (action: 'keep_baseline') or whether your fix missed the buggy filter context.")
+    if sig and not all_blank:
+        # Check empty slice non-blank & constant-across-dims
+        dim_vals: dict[str, set[Any]] = defaultdict(set)
+        empty_vals: list[Any] = []
+        for _, rows in sig:
+            for row in rows:
+                kv = {k.strip("[]"): v for k, v in row}
+                sl = kv.get("slice")
+                sl_name = sl[1] if (isinstance(sl, tuple) and len(sl) > 1) else None
+                val = kv.get("v")
+                if sl_name == "empty" and val is not None:
+                    empty_vals.append(val)
+                elif isinstance(sl_name, str) and sl_name.startswith("dim") and val is not None:
+                    dim_vals[sl_name].add(val)
+        if empty_vals and all(v[0] == "NUM" and v[1] == 0.0 for v in empty_vals):
+            flags.append("Empty filter slice returned 0 instead of BLANK. Check whether the requirement expects BLANK (not 0) when there is no data.")
+        # Check if multiple non-empty dims all collapsed to a single identical non-blank number
+        non_blank_dims = [vs for vs in dim_vals.values() if len(vs) > 0 and not all(v[0] == "BLANK" for v in vs)]
+        if len(non_blank_dims) >= 2 and all(len(vs) == 1 for vs in non_blank_dims):
+            flags.append("Measure returned the EXACT SAME constant value across every row of multiple dimensions. Verify that ALL()/REMOVEFILTERS() did not unintentionally strip outer filter context.")
+    return flags
+
+
+def build_studio_inspection_feedback(
+    action: str,
+    sig: tuple[Any, ...] | None,
+    anomalies: list[str],
+    *,
+    baseline_preview: str | None = None,
+) -> str:
+    """Build a non-leaking Live Tabular Studio execution-inspection turn for semantic self-verification."""
+    preview = format_probe_preview(sig)
+    parts = [
+        f"Your DAX compiled cleanly. Live Tabular Engine output on generic slices (Grand Total, FiscalYear, Category, Region, Empty):\n{preview}"
+    ]
+    if baseline_preview:
+        parts.append(f"For comparison, the unmodified baseline measure outputs:\n{baseline_preview}")
+    if anomalies:
+        parts.append("Automated execution checks flagged:\n" + "\n".join(f"- {a}" for a in anomalies))
+    parts.append(
+        f"Carefully verify these live numbers against every requirement in the prompt (Grand Total behavior, BLANK vs 0, orphan/unknown rows, inactive relationships, calculation group precedence, or whether action should be 'keep_baseline'). "
+        f"If the numbers look wrong, fix the DAX now; if already exact, return the verified JSON object (keep action='{action}' unless keep_baseline/abstain_missing_schema is genuinely warranted). Reply with ONE valid JSON object only."
+    )
+    return "\n\n".join(parts)
+
+
+def format_execution_diff(
+    sig_a: tuple[Any, ...] | None,
+    sig_b: tuple[Any, ...] | None,
+    *,
+    max_diffs: int = 12,
+) -> str:
+    """Summarize the exact generic live-Fabric slices where Option A and Option B disagree."""
+    def _to_map(sig: tuple[Any, ...] | None) -> dict[str, str]:
+        out: dict[str, str] = {}
+        if not sig:
+            return out
+        for pname, rows in sig:
+            for row in rows:
+                kv = {k.strip("[]"): (v[1] if len(v) > 1 else v[0]) for k, v in row}
+                if "slice" in kv and "k" in kv and "v" in kv:
+                    out[f"{kv['slice']}|{kv['k'] or '(blank)'}"] = str(kv["v"])
+                else:
+                    lbl = f"{pname}|" + ",".join(f"{k}={v}" for k, v in list(kv.items())[:2])
+                    out[lbl] = ", ".join(f"{k}={v}" for k, v in kv.items())
+        return out
+
+    ma, mb = _to_map(sig_a), _to_map(sig_b)
+    diffs: list[str] = []
+    for k in sorted(set(ma.keys()) | set(mb.keys())):
+        va, vb = ma.get(k, "(missing)"), mb.get(k, "(missing)")
+        if va != vb:
+            diffs.append(f"  {k:22s} | Option A = {va}  vs  Option B = {vb}")
+            if len(diffs) >= max_diffs:
+                diffs.append("  ...")
+                break
+    return "\n".join(diffs) if diffs else "  (actions or compile states differ)"
+
+
+def build_debate_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    cand_a: dict[str, Any],
+    cand_b: dict[str, Any],
+    *,
+    baseline_preview: str | None = None,
+    prune_context: bool = True,
+) -> list[dict[str, str]]:
+    """Build an anonymized, execution-grounded pairwise verification & synthesis prompt (zero leakage)."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context)
+
+    def _fmt_cand(label: str, c: dict[str, Any]) -> str:
+        act = c.get("action")
+        body = (
+            json.dumps({"action": act, "measures": c.get("measures"), "functions": c.get("functions")}, indent=2)
+            if act == "patch_measures"
+            else (c.get("dax") or "(null)")
+        )
+        sig = deserialize_sig(c.get("sig"))
+        status = (
+            "COMPILED LIVE; generic 5-slice output:\n" + format_probe_preview(sig)
+            if c.get("compiled") and sig is not None
+            else (f"RESTRAINT ACTION ({act})" if act in ("keep_baseline", "abstain_missing_schema") else "FAILED TO COMPILE / INVALID")
+        )
+        return f"### {label} (action='{act}')\n```dax\n{body}\n```\nLive Tabular Engine status: {status}"
+
+    sig_a = deserialize_sig(cand_a.get("sig"))
+    sig_b = deserialize_sig(cand_b.get("sig"))
+    diff_txt = format_execution_diff(sig_a, sig_b)
+
+    sections = [
+        base[1]["content"],
+        "---\n## Cross-Verification Task (Two Independent Candidates Executed Live on Tabular Engine)",
+        _fmt_cand("Option A", cand_a),
+        _fmt_cand("Option B", cand_b),
+        f"### Exact Live Output Differences (Option A vs Option B)\n{diff_txt}",
+    ]
+    if baseline_preview:
+        sections.append(f"### Unmodified Baseline Live Output (for reference)\n{baseline_preview}")
+    sections.append(
+        "### Your Job\n"
+        "Audit BOTH Option A and Option B carefully against every detail in the prompt and schema "
+        "(filter context propagation, expanded tables, BLANK vs 0, orphan/unknown rows, inactive relationships, "
+        "calculation group precedence, performance anti-patterns, or whether 'keep_baseline' or 'abstain_missing_schema' "
+        "is genuinely required). Notice where Option A and Option B disagree on the live engine outputs above! "
+        "Select the exact correct solution, OR synthesize a clean corrected solution if BOTH have flaws. "
+        "Reply with ONE valid JSON object only."
+    )
+    return [dict(base[0]), {"role": "user", "content": "\n\n".join(sections)}]
+
+
+def execute_candidate_probes(
+    probes: list[tuple[str, str]],
+    *,
+    workspace_id: str,
+    dataset_id: str,
+    access_token: str | None = None,
+) -> tuple[bool, tuple[Any, ...] | None, float, bool, bool, str]:
+    """Execute generic probes on live Fabric.
+
+    Returns: (compiled_ok, canonical_sig, total_ms, has_inf_nan, all_blank, error_msg)
+    """
+    sig_parts: list[tuple[str, Any]] = []
+    total_ms = 0.0
+    any_inf = False
+    all_blk = True
+    for pname, q in probes:
+        try:
+            rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
+        except Exception as exc:  # noqa: BLE001
+            return (False, None, total_ms, False, True, _extract_fabric_error_text(str(exc)))
+        total_ms += ms
+        if has_invalid_numeric(rows):
+            any_inf = True
+        if not is_all_blank(rows):
+            all_blk = False
+        sig_parts.append((pname, canonicalize_table(rows)))
+    return (True, tuple(sig_parts), round(total_ms, 1), any_inf, all_blk, "")
+
+
+def select_mbr_exec_winner(
+    candidates: list[dict[str, Any]],
+    *,
+    baseline_sig: tuple[Any, ...] | None = None,
+    has_baseline: bool = False,
+    is_perf_task: bool = False,
+) -> dict[str, Any]:
+    """Select the Minimum Bayes Risk winner across N evaluated candidates.
+
+    Each candidate dict has:
+      action, dax, measures, functions, why, compiled, sig, engine_ms,
+      antipatterns, has_inf_nan, all_blank, raw
+    """
+    if not candidates:
+        return {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "no_candidates"}
+
+    # Separate valid restraint votes vs compiled DAX candidates
+    abstain_votes = [c for c in candidates if c["action"] == "abstain_missing_schema"]
+    keep_votes = [c for c in candidates if c["action"] == "keep_baseline"]
+    compiled_dax = [
+        c for c in candidates
+        if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+        and c.get("compiled")
+        and c.get("sig") is not None
+    ]
+
+    # Cluster compiled DAX candidates by exact executed result-table signature
+    clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for c in compiled_dax:
+        clusters[c["sig"]].append(c)
+
+    # Check if compiled DAX candidates are non-degenerate
+    any_non_blank_cluster = any(
+        any(not c.get("all_blank") for c in grp) for grp in clusters.values()
+    )
+
+    def _cluster_score(sig: tuple[Any, ...], grp: list[dict[str, Any]]) -> tuple[float, int, float]:
+        score = float(len(grp))
+        clean_cnt = sum(1 for c in grp if c.get("antipatterns", 0) == 0)
+        score += 0.35 * (clean_cnt / len(grp))
+        if all(c.get("has_inf_nan") for c in grp):
+            score -= 1.25
+        if any_non_blank_cluster and all(c.get("all_blank") for c in grp):
+            score -= 0.75
+        med_ms = statistics.median(float(c.get("engine_ms") or 9999.0) for c in grp)
+        return (score, len(grp), -med_ms)
+
+    best_cluster: list[dict[str, Any]] | None = None
+    best_cluster_score = -1e9
+    best_cluster_sig: tuple[Any, ...] | None = None
+    for sig, grp in clusters.items():
+        sc = _cluster_score(sig, grp)
+        if sc[0] > best_cluster_score:
+            best_cluster_score = sc[0]
+            best_cluster = grp
+            best_cluster_sig = sig
+
+    # Deterministic baseline-parity boost for keep_baseline (only when NOT a perf optimization rewrite)
+    keep_score = float(len(keep_votes))
+    if has_baseline and not is_perf_task and baseline_sig is not None and best_cluster_sig == baseline_sig:
+        # Candidates compiled to the EXACT SAME numbers as the unmodified baseline across all probe slices!
+        keep_score += 1.5
+
+    abstain_score = float(len(abstain_votes))
+    # Abstain wins if it outscores every DAX cluster (or matches a singleton fragmented cluster)
+    if abstain_votes and abstain_score >= max(best_cluster_score, keep_score):
+        return {**abstain_votes[0], "mbr_reason": f"abstain_consensus({len(abstain_votes)}/{len(candidates)})"}
+
+    # Keep baseline wins if it outscores every DAX cluster (or deterministic baseline parity confirmed!)
+    if keep_votes and keep_score >= best_cluster_score:
+        return {**keep_votes[0], "mbr_reason": f"keep_baseline_consensus({len(keep_votes)}/{len(candidates)},parity={best_cluster_sig == baseline_sig})"}
+
+    if has_baseline and not is_perf_task and baseline_sig is not None and best_cluster_sig == baseline_sig and keep_votes:
+        return {**keep_votes[0], "mbr_reason": "deterministic_baseline_parity"}
+
+    if best_cluster:
+        # Tie-break inside winning execution cluster: prefer action matching baseline presence,
+        # fewest inf/nan, fewest anti-patterns, fastest engine_ms, shortest DAX
+        def _member_rank(c: dict[str, Any]) -> tuple[int, int, int, float, int]:
+            act = str(c.get("action") or "")
+            if has_baseline:
+                act_pen = 0 if act in ("fix", "optimize", "optimize_perf", "patch_measures") else 1
+            else:
+                act_pen = 0 if act in ("author", "author_query") else 1
+            dlen = len(str(c.get("dax") or "")) + sum(len(str(v)) for v in (c.get("measures") or {}).values())
+            return (
+                act_pen,
+                int(c.get("has_inf_nan", False)),
+                int(c.get("antipatterns", 0)),
+                float(c.get("engine_ms") or 9999.0),
+                dlen,
+            )
+
+        winner = min(best_cluster, key=_member_rank)
+        return {
+            **winner,
+            "mbr_reason": f"exec_cluster({len(best_cluster)}/{len(candidates)},clusters={len(clusters)})",
+        }
+
+    # Fallback if nothing compiled cleanly: prefer any restraint vote, else first parseable candidate
+    if abstain_votes:
+        return {**abstain_votes[0], "mbr_reason": "fallback_abstain"}
+    if keep_votes:
+        return {**keep_votes[0], "mbr_reason": "fallback_keep"}
+    valid_parsed = [c for c in candidates if c["action"] != "parse_error"]
+    return {**(valid_parsed[0] if valid_parsed else candidates[0]), "mbr_reason": "fallback_uncompiled"}
+
+
+def deserialize_sig(raw_sig: Any) -> tuple[Any, ...] | None:
+    """Convert JSON-deserialized nested lists back into a hashable canonical signature tuple."""
+    if raw_sig is None:
+        return None
+    if isinstance(raw_sig, list):
+        return tuple(deserialize_sig(x) for x in raw_sig)
+    if isinstance(raw_sig, tuple):
+        return tuple(deserialize_sig(x) for x in raw_sig)
+    return raw_sig
+
+
+def select_cross_family_mbr_winner(
+    candidates_by_family: dict[str, list[dict[str, Any]]],
+    *,
+    baseline_sig: tuple[Any, ...] | None = None,
+    has_baseline: bool = False,
+    is_perf_task: bool = False,
+) -> dict[str, Any]:
+    """Cross-family Minimum Bayes Risk winner: rewards agreement across INDEPENDENT model families.
+
+    When multiple independent open-weight families (e.g., gpt-oss-120b + Qwen4-35B + Qwen3.5-122B)
+    produce the exact same live 5-slice numeric execution signature, uncorrelated errors cancel out.
+    """
+    flat: list[dict[str, Any]] = []
+    for fam, cands in candidates_by_family.items():
+        for c in cands:
+            cc = dict(c)
+            cc["family_source"] = fam
+            cc["sig"] = deserialize_sig(cc.get("sig"))
+            flat.append(cc)
+    if not flat:
+        return {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "no_candidates"}
+
+    abstain_votes = [c for c in flat if c["action"] == "abstain_missing_schema"]
+    keep_votes = [c for c in flat if c["action"] == "keep_baseline"]
+    compiled_dax = [
+        c for c in flat
+        if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+        and c.get("compiled")
+        and c.get("sig") is not None
+    ]
+    clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for c in compiled_dax:
+        clusters[c["sig"]].append(c)
+
+    any_non_blank = any(any(not c.get("all_blank") for c in grp) for grp in clusters.values())
+
+    def _x_score(sig: tuple[Any, ...], grp: list[dict[str, Any]]) -> tuple[float, int, int, float]:
+        distinct_fams = len({c.get("family_source", "") for c in grp})
+        # Strong bonus (+1.5 per additional independent model family) for cross-family agreement!
+        score = float(len(grp)) + 1.5 * max(0, distinct_fams - 1)
+        clean_cnt = sum(1 for c in grp if c.get("antipatterns", 0) == 0)
+        score += 0.35 * (clean_cnt / len(grp))
+        if all(c.get("has_inf_nan") for c in grp):
+            score -= 1.5
+        if any_non_blank and all(c.get("all_blank") for c in grp):
+            score -= 0.75
+        med_ms = statistics.median(float(c.get("engine_ms") or 9999.0) for c in grp)
+        return (score, distinct_fams, len(grp), -med_ms)
+
+    best_cluster: list[dict[str, Any]] | None = None
+    best_sc = -1e9
+    best_sig: tuple[Any, ...] | None = None
+    best_fams = 0
+    for sig, grp in clusters.items():
+        sc = _x_score(sig, grp)
+        if sc[0] > best_sc:
+            best_sc = sc[0]
+            best_cluster = grp
+            best_sig = sig
+            best_fams = sc[1]
+
+    abstain_fams = len({c.get("family_source", "") for c in abstain_votes})
+    abstain_sc = float(len(abstain_votes)) + 1.5 * max(0, abstain_fams - 1)
+    keep_fams = len({c.get("family_source", "") for c in keep_votes})
+    keep_sc = float(len(keep_votes)) + 1.5 * max(0, keep_fams - 1)
+    if has_baseline and not is_perf_task and baseline_sig is not None and best_sig == baseline_sig:
+        keep_sc += 2.0
+
+    if abstain_votes and abstain_sc >= max(best_sc, keep_sc):
+        return {**abstain_votes[0], "mbr_reason": f"xfam_abstain({len(abstain_votes)}/{len(flat)},fams={abstain_fams})"}
+    if keep_votes and keep_sc >= best_sc:
+        return {**keep_votes[0], "mbr_reason": f"xfam_keep({len(keep_votes)}/{len(flat)},fams={keep_fams},parity={best_sig == baseline_sig})"}
+    if best_cluster:
+        def _rank(c: dict[str, Any]) -> tuple[int, int, int, float, int]:
+            act = str(c.get("action") or "")
+            act_pen = (0 if act in ("fix", "optimize", "optimize_perf", "patch_measures") else 1) if has_baseline else (0 if act in ("author", "author_query") else 1)
+            dlen = len(str(c.get("dax") or "")) + sum(len(str(v)) for v in (c.get("measures") or {}).values())
+            return (act_pen, int(c.get("has_inf_nan", False)), int(c.get("antipatterns", 0)), float(c.get("engine_ms") or 9999.0), dlen)
+        winner = min(best_cluster, key=_rank)
+        return {**winner, "mbr_reason": f"xfam_cluster({len(best_cluster)}/{len(flat)},fams={best_fams},clusters={len(clusters)})"}
+    return select_mbr_exec_winner(flat, baseline_sig=baseline_sig, has_baseline=has_baseline, is_perf_task=is_perf_task)
+
+
+def run_alphadax_live(
+    items: list[dict[str, Any]],
+    *,
+    schema_text: str,
+    base_url: str,
+    model: str,
+    workspace_id: str,
+    dataset_id: str,
+    suite_name: str = "dax_bench_hard_v1",
+    n_samples: int = 4,
+    repair_turns: int = 2,
+    max_tokens: int = 6144,
+    temperature: float = 0.65,
+    top_p: float = 0.95,
+    presence_penalty: float = 0.2,
+    seed: int = 42,
+    api_key: str | None = None,
+    access_token: str | None = None,
+    external_syntax_fn: ExternalSyntaxFn | None = None,
+    syntax_checker_cmd: str | None = None,
+    prune_context: bool = True,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
+) -> dict[str, Any]:
+    """Run AlphaDAX (N diverse candidates + live compile repair + MBR-Exec clustering) on DAX-Bench Hard."""
+    schema_dims = infer_generic_probe_dims(schema_text)
+    done_by_id: dict[str, dict[str, Any]] = {}
+    if resume and checkpoint_path and checkpoint_path.is_file():
+        try:
+            prior = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            for rec in prior.get("records", []):
+                if isinstance(rec, dict) and "id" in rec and "passed" in rec:
+                    done_by_id[rec["id"]] = rec
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    order = {it["id"]: idx for idx, it in enumerate(items)}
+
+    def _save() -> None:
+        if checkpoint_path is None:
+            return
+        ordered = sorted(done_by_id.values(), key=lambda r: order.get(r["id"], 999999))
+        snap = summarize_hard_results(
+            ordered,
+            mode="alphadax_live",
+            suite_name=suite_name,
+            model=f"{model} [AlphaDAX N={n_samples} R={repair_turns}]",
+            self_repair=repair_turns,
+            repair_engine_errors=True,
+            engine_verified=True,
+            syntax_checker_cmd=syntax_checker_cmd,
+        )
+        checkpoint_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+
+    for item in items:
+        if item["id"] in done_by_id:
+            continue
+
+        # Precompute generic baseline signature if baseline exists (for deterministic keep_baseline parity!)
+        has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
+        is_perf = "optimi" in str(item.get("prompt") or "").lower() or "slow" in str(item.get("prompt") or "").lower()
+        baseline_sig: tuple[Any, ...] | None = None
+        if has_base and not is_perf:
+            if item.get("baseline_dax"):
+                bprobes = build_generic_probe_queries(item, "fix", item["baseline_dax"], None, None, schema_dims)
+            else:
+                bprobes = build_generic_probe_queries(
+                    item, "patch_measures", None, dict(item.get("baseline_measures") or {}),
+                    dict(item.get("baseline_functions") or {}) or None, schema_dims
+                )
+            if bprobes:
+                bok, bsig, _, _, _, _ = execute_candidate_probes(
+                    bprobes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                )
+                if bok:
+                    baseline_sig = bsig
+
+        base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context)
+        candidates: list[dict[str, Any]] = []
+        tot_ms = 0.0
+        tot_toks = 0
+
+        for k in range(max(1, n_samples)):
+            hint = DIVERSE_HINTS[k % len(DIVERSE_HINTS)]
+            msgs = [dict(base_msgs[0]), {"role": "user", "content": base_msgs[1]["content"] + hint}]
+            temp_k = min(0.85, max(0.35, temperature + (0.05 * ((k % 3) - 1))))
+            action, dax, measures, functions, why = "parse_error", None, None, None, ""
+            compiled = False
+            sig = None
+            eng_ms = 0.0
+            has_inf = False
+            all_blk = True
+            ap_cnt = 0
+            raw = ""
+
+            for attempt in range(max(0, repair_turns) + 1):
+                raw, ms, toks = _chat_completion_with_usage(
+                    base_url=base_url,
+                    model=model,
+                    messages=msgs,
+                    max_tokens=max_tokens,
+                    temperature=temp_k,
+                    top_p=top_p,
+                    presence_penalty=presence_penalty,
+                    seed=seed + k * 17 + attempt,
+                    api_key=api_key,
+                )
+                tot_ms += ms
+                tot_toks += toks
+                action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
+
+                if action in ("keep_baseline", "abstain_missing_schema"):
+                    compiled = True
+                    break
+
+                issues: list[str] = []
+                if action == "parse_error":
+                    issues = ["Return ONE valid JSON object with action, dax/measures/functions, and why."]
+                else:
+                    issues = _syntax_only_repair_issues(
+                        action, dax, measures, external_syntax_fn, functions=functions
+                    )
+                    if not issues:
+                        # Count anti-patterns
+                        ap_cnt = 0
+                        if dax:
+                            ap = count_antipatterns(strip_measure_header(dax))
+                            ap_cnt = sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
+                        elif measures:
+                            for mv in measures.values():
+                                ap = count_antipatterns(strip_measure_header(mv))
+                                ap_cnt += sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
+
+                        probes = build_generic_probe_queries(item, action, dax, measures, functions, schema_dims)
+                        if probes:
+                            compiled, sig, eng_ms, has_inf, all_blk, err_msg = execute_candidate_probes(
+                                probes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                            )
+                            if not compiled and err_msg:
+                                issues = [f"Tabular Engine compile error: {err_msg}"]
+                            elif compiled and is_perf and ap_cnt > 0:
+                                issues = [
+                                    "Performance anti-pattern detected (inline SUMMARIZE agg or FILTER over full fact table). "
+                                    "Use ADDCOLUMNS(SUMMARIZE(...)) and column filters."
+                                ]
+                        else:
+                            compiled = True
+
+                if not issues or attempt >= repair_turns:
+                    break
+
+                keep_note = (
+                    f"Keep the EXACT same JSON 'action' value ('{action}') as your previous turn. "
+                    if action != "parse_error"
+                    else ""
+                )
+                feedback = (
+                    f"Your previous DAX had compile/syntax diagnostics. {keep_note}"
+                    "Resolve only these errors and reply with ONE valid JSON object:\n"
+                    + "\n".join(f"- {m}" for m in issues)
+                )
+                # Sliding 1-turn repair history prevents multi-turn context overflow!
+                msgs = [
+                    dict(base_msgs[0]),
+                    {"role": "user", "content": base_msgs[1]["content"] + hint},
+                    {"role": "assistant", "content": raw},
+                    {"role": "user", "content": feedback},
+                ]
+
+            candidates.append({
+                "action": action,
+                "dax": dax,
+                "measures": measures,
+                "functions": functions,
+                "why": why,
+                "compiled": compiled,
+                "sig": sig,
+                "engine_ms": eng_ms,
+                "antipatterns": ap_cnt,
+                "has_inf_nan": has_inf,
+                "all_blank": all_blk,
+                "raw": raw,
+            })
+
+        winner = select_mbr_exec_winner(
+            candidates, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf
+        )
+        res = grade_hard_item(
+            item,
+            winner["action"],
+            winner.get("dax"),
+            measures=winner.get("measures"),
+            functions=winner.get("functions"),
+            workspace_id=workspace_id,
+            dataset_id=dataset_id,
+            access_token=access_token,
+            external_syntax_fn=external_syntax_fn,
+            run_engine=True,
+        )
+        res["mbr_reason"] = winner.get("mbr_reason", "")
+        res["candidates_compiled"] = sum(1 for c in candidates if c.get("compiled"))
+        res["candidates_total"] = len(candidates)
+        res["model_latency_ms"] = round(tot_ms, 1)
+        res["completion_tokens"] = tot_toks
+        done_by_id[item["id"]] = res
+        _save()
+
+    ordered = sorted(done_by_id.values(), key=lambda r: order.get(r["id"], 999999))
+    return summarize_hard_results(
+        ordered,
+        mode="alphadax_live",
+        suite_name=suite_name,
+        model=f"{model} [AlphaDAX N={n_samples} R={repair_turns}]",
+        self_repair=repair_turns,
+        repair_engine_errors=True,
+        engine_verified=True,
+        syntax_checker_cmd=syntax_checker_cmd,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="AlphaDAX: Execution-clustered MBR-Exec + compiler-in-the-loop DAX solver.")
+    ap.add_argument("--suite", type=Path, default=DEFAULT_HARD_SUITE)
+    ap.add_argument("--schema", type=Path, default=None)
+    ap.add_argument("--workspace-id", default=os.environ.get("DAX_HARD_WORKSPACE_ID"), required=False)
+    ap.add_argument("--dataset-id", default=os.environ.get("DAX_HARD_DATASET_ID"), required=False)
+    ap.add_argument("--access-token", default=os.environ.get("POWERBI_ACCESS_TOKEN"))
+    ap.add_argument("--base-url", default="http://127.0.0.1:8080")
+    ap.add_argument("--model", default="dax-model")
+    ap.add_argument("--api-key", default=None)
+    ap.add_argument("--n-samples", type=int, default=4)
+    ap.add_argument("--repair-turns", type=int, default=2)
+    ap.add_argument("--max-tokens", type=int, default=6144)
+    ap.add_argument("--temperature", type=float, default=0.65)
+    ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--presence-penalty", type=float, default=0.2)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--syntax-checker-cmd", default=os.environ.get("DAX_PARSER_CMD"))
+    ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
+    ap.add_argument("--no-prune-context", action="store_true")
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--out", type=Path, default=None)
+    args = ap.parse_args(argv)
+
+    if not args.workspace_id or not args.dataset_id:
+        raise SystemExit("--workspace-id and --dataset-id are required for AlphaDAX live execution.")
+
+    suite = json.loads(args.suite.read_text(encoding="utf-8"))
+    items = list(suite["items"])
+    if args.limit > 0:
+        items = items[: args.limit]
+    schema_path = resolve_schema_path(suite, args.suite, args.schema)
+    schema_text = schema_path.read_text(encoding="utf-8")
+
+    ext_fn: ExternalSyntaxFn | None = None
+    closable = None
+    syntax_label = None
+    if args.syntax_checker_server:
+        closable = make_jsonl_syntax_checker(args.syntax_checker_server)
+        ext_fn = closable
+        syntax_label = args.syntax_checker_server
+    elif args.syntax_checker_cmd:
+        ext_fn = make_command_syntax_checker(args.syntax_checker_cmd)
+        syntax_label = args.syntax_checker_cmd
+
+    try:
+        summary = run_alphadax_live(
+            items,
+            schema_text=schema_text,
+            base_url=args.base_url,
+            model=args.model,
+            workspace_id=args.workspace_id,
+            dataset_id=args.dataset_id,
+            suite_name=str(suite.get("suite") or args.suite.stem),
+            n_samples=args.n_samples,
+            repair_turns=args.repair_turns,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            top_p=args.top_p,
+            presence_penalty=args.presence_penalty,
+            seed=args.seed,
+            api_key=args.api_key,
+            access_token=args.access_token,
+            external_syntax_fn=ext_fn,
+            syntax_checker_cmd=syntax_label,
+            prune_context=not args.no_prune_context,
+            checkpoint_path=args.out,
+            resume=args.resume,
+        )
+        if args.out:
+            args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({k: v for k, v in summary.items() if k != "records"}))
+        return 0
+    finally:
+        if closable is not None:
+            closable.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

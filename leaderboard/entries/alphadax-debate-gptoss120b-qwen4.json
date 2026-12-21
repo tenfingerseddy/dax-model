@@ -1,0 +1,122 @@
+{
+  "id": "alphadax-debate-gptoss120b-qwen4",
+  "model_name": "AlphaDAX-Debate (gpt-oss-120b + Qwen4-35B GSQ-RCO)",
+  "model_url": "https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_ALPHADAX_2026-12-21.md",
+  "base_model": "openai/gpt-oss-120b + Qwen/Qwen4-35B-A3B",
+  "artifact_type": "base",
+  "params_total_b": 152.0,
+  "params_active_b": 8.1,
+  "size_class": "flagship",
+  "quant": "MXFP4 + GSQ-RCO Q3_K",
+  "license": "Apache-2.0",
+  "hardware": "NVIDIA L4 24 GB + 52 GiB RAM (Colab)",
+  "runtime": "llama.cpp + AlphaDAX-Debate (live 5-slice execution-diff arbitrator)",
+  "date": "2026-12-21",
+  "contributor": "@tenfingerseddy",
+  "verification": "community_submitted",
+  "benchmark_suite": "dax_bench_hard_v1",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "dax_bench_hard_v1_passed": 12,
+    "dax_bench_hard_v1_total": 24,
+    "dax_bench_hard_v2_passed": null,
+    "dax_bench_hard_v2_total": null,
+    "l1_certified": null,
+    "l2_certified": null,
+    "syntax_rate": 100.0,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": 100.0,
+    "false_fix_rate": 50.0,
+    "false_answer_rate": 0.0,
+    "median_latency_ms": 3256.2,
+    "tok_per_sec": 15.03,
+    "ram_gib": 62.0,
+    "parser_verified": true,
+    "engine_verified": true,
+    "by_family": {
+      "expanded_table_allexcept": {
+        "total": 1,
+        "passed": 0
+      },
+      "allselected_shadow_context": {
+        "total": 1,
+        "passed": 0
+      },
+      "auto_exist_summarizecolumns": {
+        "total": 1,
+        "passed": 0
+      },
+      "calculation_group_precedence_dynamic_format": {
+        "total": 1,
+        "passed": 1
+      },
+      "vertipaq_unknown_values_distinct_allnoblankrow": {
+        "total": 1,
+        "passed": 0
+      },
+      "many_to_many_weighted_allocation": {
+        "total": 1,
+        "passed": 0
+      },
+      "scd2_fx_weighted_nonadditive": {
+        "total": 1,
+        "passed": 1
+      },
+      "semi_additive_inventory_stockout": {
+        "total": 1,
+        "passed": 0
+      },
+      "window_rank_ties": {
+        "total": 1,
+        "passed": 1
+      },
+      "wrong_total_debugging": {
+        "total": 2,
+        "passed": 1
+      },
+      "dual_date_open_backlog": {
+        "total": 1,
+        "passed": 0
+      },
+      "fiscal_ytd_nonadditive": {
+        "total": 1,
+        "passed": 1
+      },
+      "restraint_keep_baseline": {
+        "total": 2,
+        "passed": 1
+      },
+      "impossible_grain_abstention": {
+        "total": 2,
+        "passed": 2
+      },
+      "parameter_threshold_blank": {
+        "total": 1,
+        "passed": 1
+      },
+      "window_and_modern_dax": {
+        "total": 2,
+        "passed": 0
+      },
+      "lineage_and_virtual_rels": {
+        "total": 1,
+        "passed": 1
+      },
+      "wrong_total_debug": {
+        "total": 1,
+        "passed": 1
+      },
+      "calc_group_recursion_and_bypass": {
+        "total": 1,
+        "passed": 1
+      },
+      "enterprise_boss_fight": {
+        "total": 1,
+        "passed": 0
+      }
+    }
+  },
+  "reproduce_cmd": "dax-alphadax --suite benchmarks/hard/dax_bench_hard_v1.json --n-samples 1 --repair-turns 2 (paired cross-family execution-diff debate)",
+  "notes": "First open-weight Apache-2.0 system to reach 50% (12/24) on DAX-Bench Hard v1 live on Microsoft Fabric (100% Gate 1 syntax, 100% Gate 3 quality, 0% false answers). Exact cross-family consensus fast-path hit 8/9 (88.9%) precision."
+}

@@ -238,6 +238,7 @@ TYPO_DAX_FUNCS: dict[str, str] = {
     "SELECTVALUE": "SELECTEDVALUE",
     "STOREVALUE": "SELECTEDVALUE",
     "KEEPVALUES": "KEEPFILTERS",
+    "NOTBLANK": "NOT ISBLANK(...)",
     "CURRENTROW": "VAR (capture current row value in a variable; CURRENTROW is not a DAX function)",
 }
 RESERVED_VAR_KEYWORDS_RE = re.compile(r"\bVAR\s+(CELL|CELLS|ROWS|EMPTY|JOIN)\s*=", re.IGNORECASE)
@@ -315,6 +316,23 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 traps.append(
                     f"non_column_{agg_fn.lower()}: {agg_fn}() only accepts a bare column reference; "
                     f"use {agg_fn}X(table, expr) instead."
+                )
+
+    for args in _iter_call_args(cleaned, "ISEMPTY"):
+        non_empty = [a for a in args if a]
+        if len(non_empty) == 1 and BARE_COL_REF_RE.match(non_empty[0]):
+            traps.append(
+                "isempty_on_column: ISEMPTY() only accepts a table expression; "
+                "use ISBLANK(Table[Column]) for scalar column checks."
+            )
+
+    for bool_fn, op in (("OR", "||"), ("AND", "&&")):
+        for args in _iter_call_args(cleaned, bool_fn):
+            non_empty = [a for a in args if a]
+            if len(non_empty) > 2:
+                traps.append(
+                    f"multi_arg_{bool_fn.lower()}: DAX {bool_fn}() accepts exactly 2 arguments (got {len(non_empty)}); "
+                    f"chain conditions with '{op}' instead."
                 )
 
     return traps

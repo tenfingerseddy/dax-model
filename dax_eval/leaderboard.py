@@ -352,7 +352,7 @@ def build_entry_from_run(
     mode = run_payload.get("mode")
     size_class = infer_size_class(params_total_b, artifact_type)
 
-    if mode in ("hard_live", "hard_grade"):
+    if mode in ("hard_live", "hard_grade") or (isinstance(mode, str) and mode.startswith("alphadax_")):
         suite_name = str(run_payload.get("suite") or "dax_bench_hard_v1")
         is_v2 = "v2" in suite_name.lower()
         total = int(run_payload.get("items_total", 0))

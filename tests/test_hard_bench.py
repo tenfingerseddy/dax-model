@@ -895,6 +895,11 @@ def test_compile_traps_preflight_catches_all_five_tabular_engine_errors() -> Non
     assert any("reserved_keyword_var(Cells)" in t for t in check_dax_compile_traps("VAR Cells = VALUES('Date'[YearMonth]) RETURN COUNTROWS(Cells)"))
     assert any("non_column_sum" in t for t in check_dax_compile_traps("SUM('Sales'[Quantity] * 'Sales'[UnitPrice])"))
     assert any("non_column_min" in t for t in check_dax_compile_traps("MIN([Net Sales] + 1)"))
+    assert any("unresolved_dax_func(NOTBLANK)" in t for t in check_dax_compile_traps("IF(NOTBLANK([Net Sales]), 1, 0)"))
+    assert any("isempty_on_column" in t for t in check_dax_compile_traps("FILTER('Sales', NOT ISEMPTY('Sales'[ShipDate]))"))
+    assert any("multi_arg_or" in t for t in check_dax_compile_traps("OR(A = 1, B = 2, C = 3)"))
+    assert check_dax_compile_traps("ISEMPTY('Sales')") == []
+    assert check_dax_compile_traps("OR(A = 1, B = 2)") == []
 
     # Zero false positives on valid DAX patterns (2-arg MAX/MIN, same-table multi-column REMOVEFILTERS, bare column SUM)
     assert check_dax_compile_traps("MAX(0, [Net Sales])") == []

@@ -21,6 +21,8 @@ dax-compare = "dax_eval.compare:main"
 dax-leaderboard = "dax_eval.leaderboard:main"
 dax-hard-eval = "dax_eval.hard_runner:main"
 dax-diagnose = "dax_eval.diagnose:main"
+dax-alphadax = "dax_eval.alphadax:main"
+dax-agent = "dax_eval.repl_agent:main"
 
 [tool.setuptools.packages.find]
 include = ["dax_eval*"]
