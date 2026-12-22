@@ -1,0 +1,68 @@
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -739,6 +739,24 @@
+                 n_bytes    += ggml_nbytes(cur);
+                 weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), file_idx, ctx_gguf.get(), cur));
+             }
++
++            if (gguf_find_tensor(ctx_gguf.get(), "per_layer_token_embd.weight") >= 0) {
++                const int k_off = gguf_find_key(ctx_gguf.get(), llm_kv(LLM_KV_PLE_HEAD_OFFSETS).c_str());
++                const int k_voc = gguf_find_key(ctx_gguf.get(), llm_kv(LLM_KV_PLE_HEAD_VOCAB_SIZES).c_str());
++                if (k_off >= 0 && k_voc >= 0 &&
++                    gguf_get_arr_type(ctx_gguf.get(), k_off) == GGUF_TYPE_UINT64 &&
++                    gguf_get_arr_type(ctx_gguf.get(), k_voc) == GGUF_TYPE_UINT64 &&
++                    gguf_get_arr_n(ctx_gguf.get(), k_off) == gguf_get_arr_n(ctx_gguf.get(), k_voc) &&
++                    gguf_get_arr_n(ctx_gguf.get(), k_off) > 0) {
++                    const size_t n_h = gguf_get_arr_n(ctx_gguf.get(), k_off);
++                    const auto * p_off = static_cast<const uint64_t *>(gguf_get_arr_data(ctx_gguf.get(), k_off));
++                    const auto * p_voc = static_cast<const uint64_t *>(gguf_get_arr_data(ctx_gguf.get(), k_voc));
++                    ple_head_offsets_override.assign(p_off, p_off + n_h);
++                    ple_head_vocab_sizes_override.assign(p_voc, p_voc + n_h);
++                    LLAMA_LOG_INFO("%s: detected compact external PLE metadata in %s (%zu heads)\n",
++                        __func__, fname_split, n_h);
++                }
++            }
+         }
+ 
+         if (n_skipped > 0) {
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -126,6 +126,10 @@
+         std::set<std::string>                  tensors;
+     } lazy;
+ 
++    // optional compact PLE table metadata override from external/split PLE GGUF shard
++    std::vector<uint64_t> ple_head_offsets_override;
++    std::vector<uint64_t> ple_head_vocab_sizes_override;
++
+     llama_files files;
+     llama_ftype ftype;
+     llama_fver  fver;
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -138,6 +138,22 @@
+         std::array<uint64_t, LLAMA_MAX_PLE_HEADS> head_vocab_sizes = {};
+         ml.get_arr(LLM_KV_PLE_HEAD_OFFSETS,     head_offsets);
+         ml.get_arr(LLM_KV_PLE_HEAD_VOCAB_SIZES, head_vocab_sizes);
++
++        // Allow a compact external PLE-only GGUF shard (e.g. DAX-PLE) to override head ranges
++        if (ml.ple_head_offsets_override.size() == hparams.ple_n_heads &&
++            ml.ple_head_vocab_sizes_override.size() == hparams.ple_n_heads) {
++            uint64_t max_row = 0;
++            for (uint32_t h = 0; h < hparams.ple_n_heads; ++h) {
++                head_offsets[h]     = ml.ple_head_offsets_override[h];
++                head_vocab_sizes[h] = ml.ple_head_vocab_sizes_override[h];
++                max_row = std::max(max_row, head_offsets[h] + head_vocab_sizes[h]);
++            }
++            const auto * ple_w = ml.get_weight("per_layer_token_embd.weight");
++            LLAMA_LOG_INFO("%s: loaded compact external PLE table metadata (%u heads, %lld rows, max_row=%llu)\n",
++                           __func__, hparams.ple_n_heads,
++                           ple_w ? (long long) ple_w->tensor->ne[1] : -1LL,
++                           (unsigned long long) max_row);
++        }
+         for (uint32_t h = 0; h < hparams.ple_n_heads; ++h) {
+             if (head_vocab_sizes[h] == 0 ||
+                 head_offsets[h]     > INT32_MAX ||

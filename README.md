@@ -92,6 +92,12 @@ python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name 
 #    --stepwise-query to compile-verify DEFINE helpers before writing long EVALUATE queries.
 dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance dax_schema --udf-guide --diff-judge --stepwise-query --out alphadax.json
 dax-agent --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-trajectories 3 --max-steps 6 --out repl.json
+
+# 6. Plan or validate a compact Qwen4-35B DAX-PLE Shard-2 lookup table (143-285 MB Q8_0 vs 11.52 GB stock)
+#    Apply patches/qwen4_dax_ple_b13501.patch to llama.cpp b13501 to load compact external PLE shards automatically.
+dax-ple plan --preset 128k --quant q8_0
+dax-ple inspect dax_ple_128k_q8_0.gguf
+dax-ple verify Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf dax_ple_128k_q8_0.gguf
 ```
 
 Every gold and baseline expression in `benchmarks/dax_bench_100.json` (120/120 formulas) parses with zero diagnostics in sibling project [tenfingerseddy/dax-parser](https://github.com/tenfingerseddy/dax-parser).
