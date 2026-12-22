@@ -4,6 +4,27 @@ from __future__ import annotations
 
 from typing import Any
 
+# Concise public Microsoft Learn 2026 DAX User-Defined Function (UDF) & Tabular Engine reference.
+# Zero benchmark hints; strictly official language syntax for models pretrained before 2026 UDF GA.
+DAX_UDF_REFERENCE_GUIDE = """2026 DAX User-Defined Functions (UDF) & Tabular Engine Quick Reference:
+1. Query-scoped UDF syntax (inside DEFINE):
+   DEFINE
+       FUNCTION MyFunc = (p1 : NUMERIC VAL, p2 : NUMERIC EXPR, p3 : STRING VAL) =>
+           VAR _res = IF(ISBLANK(p1), BLANK(), p2 * p1)
+           RETURN _res
+       MEASURE 'Fact'[__TmpHelper] = ...
+   EVALUATE
+       SUMMARIZECOLUMNS('Dim'[Col], "Out", MyFunc(SUM('Fact'[Amt]), [__TmpHelper], "USD"))
+   ORDER BY 'Dim'[Col] ASC
+   - Use VAL for eager scalar values; use EXPR for expressions evaluated inside CALCULATE in caller context.
+   - Always match exact model UDF parameter counts and types; never invent extra or missing arguments.
+2. Common Tabular Engine compile rules:
+   - REMOVEFILTERS accepts only one table or columns from a single table per call: split cross-table clears into separate CALCULATE arguments.
+   - ORDERBY inside WINDOW/OFFSET/INDEX/RANK takes column expressions + ASC/DESC only (never a table as first arg).
+   - DAX has no SQL `NOT IN`; write `NOT (Table[Col] IN {"A", "B"})`.
+   - Avoid reserved VAR names (Cells, Cell, Empty, Rows, Row, Date, Table, Value, Values, Filter, Sum, Count, Rank, Index, Measure, Function); prefix with `_`.
+   - Use SELECTEDVALUE (not SELECTVALUE), KEEPFILTERS (not KEEPVALUES), DIVIDE/COALESCE (never IFERROR/IFNULL), and ADDCOLUMNS(SUMMARIZE(...)) (never inline SUMMARIZE aggregations)."""
+
 OPTIMIZE_SYSTEM_PROMPT = """You are a senior Microsoft Fabric and Power BI VertiPaq performance engineer.
 Given a semantic model schema and an existing DAX measure, optimize it for Storage Engine pushdown, zero Formula Engine CallbackDataID, zero IFERROR, clean VAR caching, and exact multi-grain filter-context equivalence.
 

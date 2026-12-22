@@ -357,3 +357,45 @@ def test_five_opus_audit_harness_fixes(monkeypatch) -> None:
     out_b = A.run_alphadax_live([item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, studio_inspect=True, prune_context=False)
     assert out_b["records"][0]["candidates_compiled"] == 1
     assert graded[-1] == ("author", good)
+
+
+def test_udf_guide_and_blind_diff_judge() -> None:
+    from dax_eval.alphadax import (
+        build_diff_judge_messages,
+        extract_smallest_disagreement,
+        parse_diff_judge_choice,
+    )
+    from dax_eval.hard_runner import build_hard_messages
+
+    item = {"id": "T-UDF", "prompt": "Compute ratio", "measure_name": "Ratio"}
+    msgs_off = build_hard_messages(item, "Table Sales: 'Sales'[Qty]", udf_guide=False)
+    msgs_on = build_hard_messages(item, "Table Sales: 'Sales'[Qty]", udf_guide=True)
+    assert "DEFINE" not in msgs_off[0]["content"] or "2026 DAX User-Defined Functions" not in msgs_off[0]["content"]
+    assert "2026 DAX User-Defined Functions" in msgs_on[0]["content"]
+    assert "NUMERIC VAL" in msgs_on[0]["content"]
+
+    sig_a = (
+        ("union5", canonicalize_table([
+            {"[slice]": "dim0", "[k]": "North", "[v]": 10.0},
+            {"[slice]": "grand", "[k]": "ALL", "[v]": 100.0},
+        ])),
+    )
+    sig_b = (
+        ("union5", canonicalize_table([
+            {"[slice]": "dim0", "[k]": "North", "[v]": 12.0},
+            {"[slice]": "grand", "[k]": "ALL", "[v]": 120.0},
+        ])),
+    )
+    assert extract_smallest_disagreement(sig_a, sig_a) is None
+    dis = extract_smallest_disagreement(sig_a, sig_b)
+    assert dis is not None
+    assert "grand" in dis[0].lower() and dis[1] != dis[2]
+
+    ca = {"action": "author", "dax": "SUM('Sales'[Qty])"}
+    cb = {"action": "author", "dax": "AVERAGEX('Sales', 'Sales'[Qty])"}
+    jmsgs = build_diff_judge_messages(item, "Table Sales: 'Sales'[Qty]", ca, cb, dis, prune_context=False)
+    assert "Candidate A" in jmsgs[1]["content"] and "Candidate B" in jmsgs[1]["content"]
+    assert dis[0] in jmsgs[1]["content"]
+    assert parse_diff_judge_choice('<think>B is wrong</think>{"choice": "A", "why": "sum matches"}') == "A"
+    assert parse_diff_judge_choice('{"choice":"b","why":"ok"}') == "B"
+    assert parse_diff_judge_choice("no decision") is None

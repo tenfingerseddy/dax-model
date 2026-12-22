@@ -50,6 +50,7 @@ from dax_eval.parser_bridge import (
     make_command_syntax_checker,
     make_jsonl_syntax_checker,
 )
+from dax_eval.prompts import DAX_UDF_REFERENCE_GUIDE
 from dax_eval.runner import _chat_completion_with_usage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -229,6 +230,7 @@ def build_hard_messages(
     schema_text: str,
     *,
     prune_context: bool = False,
+    udf_guide: bool = False,
 ) -> list[dict[str, str]]:
     """Build strict blind messages for one DAX-Bench Hard task (shared action contract)."""
     parts = [
@@ -267,8 +269,9 @@ def build_hard_messages(
     parts.append("")
     parts.append("Specification:")
     parts.append(item["prompt"])
+    sys_prompt = f"{HARD_SYSTEM_PROMPT}\n\n{DAX_UDF_REFERENCE_GUIDE}" if udf_guide else HARD_SYSTEM_PROMPT
     return [
-        {"role": "system", "content": HARD_SYSTEM_PROMPT},
+        {"role": "system", "content": sys_prompt},
         {"role": "user", "content": "\n".join(parts)},
     ]
 
@@ -1085,6 +1088,7 @@ def run_hard_live(
     resume: bool = False,
     prune_context: bool = False,
     llguidance: str = "off",
+    udf_guide: bool = False,
 ) -> dict[str, Any]:
     """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard v1 or v2."""
     done_by_id: dict[str, dict[str, Any]] = {}
@@ -1101,7 +1105,7 @@ def run_hard_live(
     order = {it["id"]: idx for idx, it in enumerate(items)}
 
     def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
-        messages = build_hard_messages(item, schema_text, prune_context=prune_context)
+        messages = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
         item_grammar = (
             build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
             if llguidance and llguidance != "off"
@@ -1387,6 +1391,11 @@ def main(argv: list[str] | None = None) -> int:
         default="off",
         help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
     )
+    ap.add_argument(
+        "--udf-guide",
+        action="store_true",
+        help="Append a concise public Microsoft Learn 2026 DAX UDF & Tabular Engine syntax reference to the system prompt (zero benchmark hints)",
+    )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -1537,6 +1546,7 @@ def main(argv: list[str] | None = None) -> int:
                 resume=args.resume,
                 prune_context=args.prune_context,
                 llguidance=args.llguidance,
+                udf_guide=args.udf_guide,
             )
             if args.out:
                 args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

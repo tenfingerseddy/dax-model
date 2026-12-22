@@ -493,6 +493,22 @@ def build_studio_inspection_feedback(
     return "\n\n".join(parts)
 
 
+def _sig_to_flat_map(sig: tuple[Any, ...] | None) -> dict[str, str]:
+    """Flatten a canonical probe signature into {slice_key: value_str}."""
+    out: dict[str, str] = {}
+    if not sig:
+        return out
+    for pname, rows in sig:
+        for row in rows:
+            kv = {k.strip("[]"): (v[1] if len(v) > 1 else v[0]) for k, v in row}
+            if "slice" in kv and "k" in kv and "v" in kv:
+                out[f"{kv['slice']}|{kv['k'] or '(blank)'}"] = str(kv["v"])
+            else:
+                lbl = f"{pname}|" + ",".join(f"{k}={v}" for k, v in list(kv.items())[:2])
+                out[lbl] = ", ".join(f"{k}={v}" for k, v in kv.items())
+    return out
+
+
 def format_execution_diff(
     sig_a: tuple[Any, ...] | None,
     sig_b: tuple[Any, ...] | None,
@@ -500,21 +516,7 @@ def format_execution_diff(
     max_diffs: int = 12,
 ) -> str:
     """Summarize the exact generic live-Fabric slices where Option A and Option B disagree."""
-    def _to_map(sig: tuple[Any, ...] | None) -> dict[str, str]:
-        out: dict[str, str] = {}
-        if not sig:
-            return out
-        for pname, rows in sig:
-            for row in rows:
-                kv = {k.strip("[]"): (v[1] if len(v) > 1 else v[0]) for k, v in row}
-                if "slice" in kv and "k" in kv and "v" in kv:
-                    out[f"{kv['slice']}|{kv['k'] or '(blank)'}"] = str(kv["v"])
-                else:
-                    lbl = f"{pname}|" + ",".join(f"{k}={v}" for k, v in list(kv.items())[:2])
-                    out[lbl] = ", ".join(f"{k}={v}" for k, v in kv.items())
-        return out
-
-    ma, mb = _to_map(sig_a), _to_map(sig_b)
+    ma, mb = _sig_to_flat_map(sig_a), _sig_to_flat_map(sig_b)
     diffs: list[str] = []
     for k in sorted(set(ma.keys()) | set(mb.keys())):
         va, vb = ma.get(k, "(missing)"), mb.get(k, "(missing)")
@@ -524,6 +526,95 @@ def format_execution_diff(
                 diffs.append("  ...")
                 break
     return "\n".join(diffs) if diffs else "  (actions or compile states differ)"
+
+
+def extract_smallest_disagreement(
+    sig_a: tuple[Any, ...] | None,
+    sig_b: tuple[Any, ...] | None,
+) -> tuple[str, str, str] | None:
+    """Return the single most informative disagreeing probe cell (slice_key, val_a, val_b), or None if identical.
+
+    Prioritizes high-signal scalar/boundary slices first (`grand`, `empty`, `spec_*`), then leaf dimension rows.
+    """
+    ma = _sig_to_flat_map(sig_a)
+    mb = _sig_to_flat_map(sig_b)
+    all_keys = sorted(set(ma) | set(mb))
+    disagreements: list[tuple[int, str, str, str]] = []
+    for k in all_keys:
+        va, vb = ma.get(k, "(missing)"), mb.get(k, "(missing)")
+        if va != vb:
+            low = k.lower()
+            if "grand" in low:
+                prio = 0
+            elif "empty" in low:
+                prio = 1
+            elif low.startswith("spec_"):
+                prio = 2
+            else:
+                prio = 3
+            disagreements.append((prio, k, va, vb))
+    if not disagreements:
+        return None
+    disagreements.sort(key=lambda x: (x[0], x[1]))
+    _, k, va, vb = disagreements[0]
+    return (k, va, vb)
+
+
+def build_diff_judge_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    cand_a: dict[str, Any],
+    cand_b: dict[str, Any],
+    disagreement: tuple[str, str, str],
+    *,
+    prune_context: bool = True,
+    udf_guide: bool = False,
+) -> list[dict[str, str]]:
+    """Build a strictly blind single-slice differential verification prompt between two compiled candidates."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+    slice_key, val_a, val_b = disagreement
+
+    def _body(c: dict[str, Any]) -> str:
+        if c.get("action") == "patch_measures":
+            return json.dumps({"measures": c.get("measures"), "functions": c.get("functions")}, indent=2)
+        return str(c.get("dax") or "(null)")
+
+    user_msg = (
+        f"{base[1]['content']}\n\n"
+        "---\n"
+        "## Blind Differential Verification (Exact Single-Slice Disagreement)\n"
+        "Two compiled DAX candidates produced DIFFERENT live Tabular Engine results on the slice below.\n"
+        f"- Disagreeing slice: `{slice_key}`\n"
+        f"- Candidate A live value: `{val_a}`\n"
+        f"- Candidate B live value: `{val_b}`\n\n"
+        f"### Candidate A (action='{cand_a.get('action')}')\n```dax\n{_body(cand_a)}\n```\n\n"
+        f"### Candidate B (action='{cand_b.get('action')}')\n```dax\n{_body(cand_b)}\n```\n\n"
+        "Decide strictly from the specification and DAX semantics which candidate computes the right value on "
+        f"`{slice_key}`. Reply with ONE valid JSON object only: "
+        '{"choice": "A" | "B", "why": "one sentence explaining why that DAX matches the spec"}.'
+    )
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are a principal Microsoft Fabric DAX semantics auditor. "
+                'Reply with ONE JSON object only: {"choice": "A" | "B", "why": "short reason"}.'
+            ),
+        },
+        {"role": "user", "content": user_msg},
+    ]
+
+
+def parse_diff_judge_choice(raw_text: str) -> str | None:
+    """Parse 'A' or 'B' from a blind differential judge response."""
+    text = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+    m_json = re.search(r'"choice"\s*:\s*"([ABab])"', text)
+    if m_json:
+        return m_json.group(1).upper()
+    m_word = re.search(r"\b(?:candidate|option)\s+([AB])\b", text, re.IGNORECASE)
+    if m_word:
+        return m_word.group(1).upper()
+    return None
 
 
 def build_debate_messages(
@@ -901,6 +992,8 @@ def run_alphadax_live(
     checkpoint_path: Path | None = None,
     resume: bool = False,
     llguidance: str = "off",
+    udf_guide: bool = False,
+    diff_judge: bool = False,
 ) -> dict[str, Any]:
     """Run AlphaDAX (N diverse candidates + live compile repair + optional live Studio self-inspect + MBR-Exec)."""
     schema_dims = infer_generic_probe_dims(schema_text)
@@ -995,7 +1088,7 @@ def run_alphadax_live(
                         bsig = bsig + extra_sig
                     baseline_sig = bsig
 
-        base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context)
+        base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
         item_grammar = (
             build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
             if llguidance and llguidance != "off"
@@ -1172,6 +1265,49 @@ def run_alphadax_live(
         winner = select_mbr_exec_winner(
             candidates, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf
         )
+        # Optional blind single-slice differential judge when top-2 compiled clusters disagree
+        if diff_judge:
+            comp = [
+                c for c in candidates
+                if c.get("compiled") and c.get("sig") is not None
+                and c.get("action") not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+            ]
+            ckeys = _shared_probe_keys(comp)
+            by_sig: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+            for c in comp:
+                by_sig[_project_sig_to_keys(c["sig"], ckeys)].append(c)
+            if len(by_sig) >= 2:
+                ranked = sorted(by_sig.values(), key=lambda g: (-len(g), min(c.get("antipatterns", 0) for c in g)))
+                rep_a = ranked[0][0]
+                rep_b = ranked[1][0]
+                dis = extract_smallest_disagreement(rep_a.get("sig"), rep_b.get("sig"))
+                if dis is not None:
+                    # Position-randomize A/B by task index to avoid order bias
+                    flip = (order.get(item["id"], 0) % 2) == 1
+                    first, second = (rep_b, rep_a) if flip else (rep_a, rep_b)
+                    dis_use = (dis[0], dis[2], dis[1]) if flip else dis
+                    j_msgs = build_diff_judge_messages(
+                        item, schema_text, first, second, dis_use, prune_context=prune_context, udf_guide=udf_guide
+                    )
+                    try:
+                        j_raw, j_ms, j_toks = _chat_completion_with_usage(
+                            base_url=base_url,
+                            model=model,
+                            messages=j_msgs,
+                            max_tokens=max(2048, max_tokens // 2),
+                            temperature=0.0,
+                            seed=seed + 777 + order.get(item["id"], 0),
+                            api_key=api_key,
+                        )
+                        tot_ms += j_ms
+                        tot_toks += j_toks
+                        pick = parse_diff_judge_choice(j_raw)
+                        if pick == "A":
+                            winner = {**first, "mbr_reason": f"diff_judge_picked_A:{dis_use[0]}"}
+                        elif pick == "B":
+                            winner = {**second, "mbr_reason": f"diff_judge_picked_B:{dis_use[0]}"}
+                    except Exception:  # noqa: BLE001
+                        pass
         res = grade_hard_item(
             item,
             winner["action"],
@@ -1410,6 +1546,16 @@ def main(argv: list[str] | None = None) -> int:
         default="off",
         help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
     )
+    ap.add_argument(
+        "--udf-guide",
+        action="store_true",
+        help="Append a concise public Microsoft Learn 2026 DAX UDF & Tabular Engine syntax reference to the system prompt (zero benchmark hints)",
+    )
+    ap.add_argument(
+        "--diff-judge",
+        action="store_true",
+        help="Run a blind single-slice differential verifier whenever top-2 compiled execution clusters disagree",
+    )
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
@@ -1487,6 +1633,8 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint_path=args.out,
                 resume=args.resume,
                 llguidance=args.llguidance,
+                udf_guide=args.udf_guide,
+                diff_judge=args.diff_judge,
             )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
