@@ -1,0 +1,106 @@
+{
+  "id": "qwen4-35b-gsqrco-alphadax-studio2",
+  "model_name": "Qwen4-35B-A3B GSQ-RCO Q3_K (AlphaDAX-Studio v2 N=3)",
+  "model_url": "https://github.com/tenfingerseddy/dax-model/blob/main/benchmarks/hard/CALIBRATION_STUDIO_V2_WSP_2026-12-22.md",
+  "base_model": "Qwen/Qwen4-35B-A3B",
+  "artifact_type": "base",
+  "params_total_b": 35.0,
+  "params_active_b": 3.0,
+  "size_class": "flagship",
+  "quant": "GSQ-RCO Q3_K (k=8) + Shard-2",
+  "license": "Apache-2.0",
+  "hardware": "NVIDIA L4 24 GB (or 4-core CPU 20.7 GiB RAM)",
+  "runtime": "llama.cpp + AlphaDAX-Studio v2 (N=3, --studio-inspect, --spec-probes)",
+  "date": "2026-12-22",
+  "contributor": "@tenfingerseddy",
+  "verification": "community_submitted",
+  "benchmark_suite": "dax_bench_hard_v2",
+  "scores": {
+    "dax_bench_100_pass_at_1": null,
+    "dax_bench_100_self_repair": null,
+    "dax_bench_hard_v1_passed": 12,
+    "dax_bench_hard_v1_total": 24,
+    "dax_bench_hard_v2_passed": 7,
+    "dax_bench_hard_v2_total": 18,
+    "l1_certified": null,
+    "l2_certified": null,
+    "syntax_rate": 94.44,
+    "schema_ok_rate": null,
+    "zero_iferror_rate": 94.44,
+    "false_fix_rate": 50.0,
+    "false_answer_rate": 0.0,
+    "median_latency_ms": 6058.6,
+    "tok_per_sec": 45.0,
+    "ram_gib": 20.73,
+    "parser_verified": true,
+    "engine_verified": true,
+    "by_family": {
+      "enterprise_100m_repo_debug": {
+        "total": 3,
+        "passed": 2
+      },
+      "restraint_keep_baseline": {
+        "total": 1,
+        "passed": 1
+      },
+      "catalogue_pool": {
+        "total": 1,
+        "passed": 0
+      },
+      "segment_dispatch": {
+        "total": 1,
+        "passed": 1
+      },
+      "cross_order_dispersion": {
+        "total": 1,
+        "passed": 0
+      },
+      "returning_account_close": {
+        "total": 1,
+        "passed": 0
+      },
+      "repeat_buyer_leaders": {
+        "total": 1,
+        "passed": 0
+      },
+      "order_coverage_rollup": {
+        "total": 1,
+        "passed": 0
+      },
+      "multi_measure_budget_margin_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "calc_group_scale_time_qualification_chain": {
+        "total": 1,
+        "passed": 1
+      },
+      "author_query_udf_store_scorecard": {
+        "total": 1,
+        "passed": 0
+      },
+      "author_query_inventory_carry_forward_risk": {
+        "total": 1,
+        "passed": 0
+      },
+      "restraint_keep_baseline_measure_chain": {
+        "total": 1,
+        "passed": 0
+      },
+      "impossible_grain_abstention_part_month_budget": {
+        "total": 1,
+        "passed": 1
+      },
+      "vertipaq_perf_optimization": {
+        "total": 1,
+        "passed": 1
+      },
+      "dax_query_and_udf": {
+        "total": 1,
+        "passed": 0
+      }
+    }
+  },
+  "reproduce_cmd": "dax-alphadax --n-samples 3 --repair-turns 2 --studio-inspect --spec-probes",
+  "notes": "New #1 single-model open-weight record across both DAX-Bench Hard v1 (12/24 = 50.0%, +25.0pp over same-run Pass@1, 95.8% Gate 1/3, 0% false answers) and Hard v2 (7/18 = 38.9%, +16.7pp over prior 4/18 record, 44.4% live engine exactness, 94.4% Gate 1/3, 0% false answers)."
+}
