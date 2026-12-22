@@ -210,7 +210,10 @@ def build_generic_probe_queries(
         target_names = [_normalize_measure_key(k) for k in (measures or {}).keys()][:3]
         if not target_names:
             return []
-        dblock = _render_define_measures(merged, merged_fns or None)
+        target_tbl = str(item.get("measure_table") or "Sales")
+        dblock = "DEFINE\n" + _render_define_measures(
+            merged, table_name=target_tbl, merged_functions=merged_fns or None
+        )
         cols = ", ".join(f'"{n}", [{n}]' for n in target_names)
         probes = [("grand", f"{dblock}\nEVALUATE ROW({cols})")]
         if schema_dims:
@@ -226,7 +229,14 @@ def build_generic_probe_queries(
     cand = strip_measure_header(dax)
     target_tbl = str(item.get("measure_table") or "Sales")
     target_name = _normalize_measure_key(str(item.get("measure_name") or "__AlphaCand"))
-    header = f"DEFINE\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
+    merged_fns = dict(item.get("baseline_functions") or {})
+    for fn, fv in (functions or {}).items():
+        merged_fns[str(fn)] = str(fv)
+    if merged_fns:
+        fn_block = _render_define_measures({}, table_name=target_tbl, merged_functions=merged_fns)
+        header = f"DEFINE\n{fn_block}\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
+    else:
+        header = f"DEFINE\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
     branches = [f'  ROW("slice", "grand", "k", "ALL", "v", [{target_name}])']
     for idx, (tbl, col) in enumerate(schema_dims[:3]):
         branches.append(
@@ -240,6 +250,124 @@ def build_generic_probe_queries(
         )
     union_q = header + "EVALUATE\nUNION(\n" + ",\n".join(branches) + "\n)"
     return [("union5", union_q)]
+
+
+_FORBIDDEN_SPEC_PROBE_RE = re.compile(
+    r"\b(?:DEFINE|CREATE|ALTER|DROP|DELETE|INSERT|UPDATE|EXEC|TMSL|REFRESH)\b",
+    re.IGNORECASE,
+)
+
+
+def build_spec_probe_planner_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    *,
+    prune_context: bool = True,
+    max_probes: int = 2,
+) -> list[dict[str, str]]:
+    """Ask the model to author 1-2 targeted read-only EVALUATE probes from the blind spec (zero leakage)."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context)
+    target_name = _normalize_measure_key(str(item.get("measure_name") or "__AlphaCand"))
+    sys_msg = (
+        "You are a senior DAX engineer designing targeted read-only DAX Studio verification queries. "
+        "Given ONLY a semantic model schema and a measure/patch specification, output up to "
+        f"{max_probes} compact read-only EVALUATE queries that test the specification's trickiest edge cases "
+        "(multi-select TREATAS slicers for ALLSELECTED, inactive relationships, Calculation Group filters, "
+        "orphan/unknown rows, BLANK vs 0, or boundary UDF inputs). "
+        "Do NOT include DEFINE; we prepend the candidate DEFINE MEASURE/FUNCTION header automatically. "
+        "Use TOPN(10, ...) to keep results small. "
+        'Reply with ONE valid JSON object only: {"probes": [{"name": "short_id", "evaluate": "EVALUATE ..."}]}.'
+    )
+    user_msg = (
+        base[1]["content"]
+        + "\n\n---\n"
+        f"Author up to {max_probes} read-only EVALUATE verification queries referencing [{target_name}] "
+        "(or the target patched measure names) that will expose semantic bugs against this specification. "
+        "Return JSON only."
+    )
+    return [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}]
+
+
+def parse_spec_probes(raw: str, *, max_probes: int = 2) -> list[tuple[str, str]]:
+    """Extract and safety-validate read-only EVALUATE spec probes from model output."""
+    if not raw or not raw.strip():
+        return []
+    txt = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.DOTALL | re.IGNORECASE)
+    cand_txt = fence.group(1) if fence else txt
+    start = cand_txt.find("{")
+    if start < 0:
+        return []
+    try:
+        obj, _ = json.JSONDecoder(strict=False).raw_decode(cand_txt, start)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(obj, dict) or not isinstance(obj.get("probes"), list):
+        return []
+    out: list[tuple[str, str]] = []
+    seen_q: set[str] = set()
+    for idx, entry in enumerate(obj["probes"]):
+        if not isinstance(entry, dict):
+            continue
+        ev = str(entry.get("evaluate") or "").strip().rstrip(";")
+        if not ev or len(ev) > 1200:
+            continue
+        if not re.match(r"^EVALUATE\b", ev, flags=re.IGNORECASE):
+            continue
+        if _FORBIDDEN_SPEC_PROBE_RE.search(ev):
+            continue
+        if ev.count("(") != ev.count(")"):
+            continue
+        norm = re.sub(r"\s+", " ", ev)
+        if norm in seen_q:
+            continue
+        seen_q.add(norm)
+        raw_name = re.sub(r"[^a-zA-Z0-9_]+", "_", str(entry.get("name") or f"spec{idx}")).strip("_")[:24] or f"spec{idx}"
+        out.append((f"spec_{raw_name}", ev))
+        if len(out) >= max_probes:
+            break
+    return out
+
+
+def compile_spec_probe_queries(
+    item: dict[str, Any],
+    action: str,
+    dax: str | None,
+    measures: dict[str, str] | None,
+    functions: dict[str, str] | None,
+    spec_probes: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Wrap read-only EVALUATE spec probes with the candidate's DEFINE MEASURE / FUNCTION block."""
+    if not spec_probes or action in ("author_query", "keep_baseline", "abstain_missing_schema", "parse_error"):
+        return []
+    if action == "patch_measures":
+        merged = dict(item.get("baseline_measures") or {})
+        for mn, mv in (measures or {}).items():
+            merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
+        merged_fns = dict(item.get("baseline_functions") or {})
+        for fn, fv in (functions or {}).items():
+            merged_fns[str(fn)] = str(fv)
+        if not merged:
+            return []
+        target_tbl = str(item.get("measure_table") or "Sales")
+        header = "DEFINE\n" + _render_define_measures(
+            merged, table_name=target_tbl, merged_functions=merged_fns or None
+        ) + "\n"
+    else:
+        if not dax or not dax.strip():
+            return []
+        cand = strip_measure_header(dax)
+        target_tbl = str(item.get("measure_table") or "Sales")
+        target_name = _normalize_measure_key(str(item.get("measure_name") or "__AlphaCand"))
+        merged_fns = dict(item.get("baseline_functions") or {})
+        for fn, fv in (functions or {}).items():
+            merged_fns[str(fn)] = str(fv)
+        if merged_fns:
+            fn_block = _render_define_measures({}, table_name=target_tbl, merged_functions=merged_fns)
+            header = f"DEFINE\n{fn_block}\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
+        else:
+            header = f"DEFINE\nMEASURE '{target_tbl}'[{target_name}] = {cand}\n"
+    return [(pname, f"{header}{ev}") for pname, ev in spec_probes]
 
 
 def format_probe_preview(sig: tuple[Any, ...] | None, max_lines: int = 16) -> str:
@@ -277,8 +405,8 @@ def detect_probe_anomalies(
         flags.append("Result contains Infinity or NaN. Use DIVIDE(num, denom) instead of raw '/'.")
     if all_blank:
         flags.append("Measure returned BLANK on EVERY generic slice (Grand Total, FiscalYear, Category, Region, Empty). Check filter context, table/column names, or relationship direction.")
-    if is_perf_task and antipatterns > 0:
-        flags.append("Performance anti-pattern detected (inline SUMMARIZE aggregation or FILTER over full fact table). Use ADDCOLUMNS(SUMMARIZE(...)) and column filters.")
+    if antipatterns > 0:
+        flags.append("Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, or FILTER over full fact table). Use ADDCOLUMNS(SUMMARIZE(...)), DIVIDE(), and column filters.")
     if has_baseline and not is_perf_task and baseline_sig is not None and sig is not None and sig == baseline_sig:
         flags.append("Your rewritten measure produced the EXACT SAME numbers as the unmodified baseline across all 5 generic slices. Verify whether the baseline is already correct (action: 'keep_baseline') or whether your fix missed the buggy filter context.")
     if sig and not all_blank:
@@ -446,6 +574,29 @@ def execute_candidate_probes(
             all_blk = False
         sig_parts.append((pname, canonicalize_table(rows)))
     return (True, tuple(sig_parts), round(total_ms, 1), any_inf, all_blk, "")
+
+
+def execute_spec_probes_best_effort(
+    spec_queries: list[tuple[str, str]],
+    *,
+    workspace_id: str,
+    dataset_id: str,
+    access_token: str | None = None,
+) -> tuple[tuple[Any, ...], float, bool]:
+    """Execute model-authored spec probes; gracefully skip any probe that fails to compile."""
+    sig_parts: list[tuple[str, Any]] = []
+    total_ms = 0.0
+    any_inf = False
+    for pname, q in spec_queries:
+        try:
+            rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
+        except Exception:  # noqa: BLE001
+            continue
+        total_ms += ms
+        if has_invalid_numeric(rows):
+            any_inf = True
+        sig_parts.append((pname, canonicalize_table(rows)))
+    return (tuple(sig_parts), round(total_ms, 1), any_inf)
 
 
 def select_mbr_exec_winner(
@@ -672,6 +823,7 @@ def run_alphadax_live(
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
     studio_inspect: bool = False,
+    spec_probes: bool = False,
     candidates_out: Path | None = None,
     checkpoint_path: Path | None = None,
     resume: bool = False,
@@ -720,23 +872,53 @@ def run_alphadax_live(
         if item["id"] in done_by_id:
             continue
 
-        # Precompute generic baseline signature if baseline exists (for deterministic keep_baseline parity!)
+        # Optional zero-leak spec-driven probe planner (1 fast call per task; strictly blind!)
+        planned_spec_probes: list[tuple[str, str]] = []
+        if spec_probes:
+            p_msgs = build_spec_probe_planner_messages(item, schema_text, prune_context=prune_context)
+            try:
+                p_raw, _, _ = _chat_completion_with_usage(
+                    base_url=base_url,
+                    model=model,
+                    messages=p_msgs,
+                    max_tokens=max(4608, max_tokens),
+                    temperature=0.2,
+                    top_p=0.95,
+                    presence_penalty=0.0,
+                    seed=seed + 991,
+                    api_key=api_key,
+                )
+                planned_spec_probes = parse_spec_probes(p_raw, max_probes=2)
+            except Exception:  # noqa: BLE001
+                planned_spec_probes = []
+
+        # Precompute generic (+ spec) baseline signature if baseline exists (for deterministic keep_baseline parity!)
         has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
         is_perf = "optimi" in str(item.get("prompt") or "").lower() or "slow" in str(item.get("prompt") or "").lower()
         baseline_sig: tuple[Any, ...] | None = None
         if has_base and not is_perf:
             if item.get("baseline_dax"):
                 bprobes = build_generic_probe_queries(item, "fix", item["baseline_dax"], None, None, schema_dims)
+                bspec = compile_spec_probe_queries(item, "fix", item["baseline_dax"], None, None, planned_spec_probes)
             else:
                 bprobes = build_generic_probe_queries(
                     item, "patch_measures", None, dict(item.get("baseline_measures") or {}),
                     dict(item.get("baseline_functions") or {}) or None, schema_dims
                 )
+                bspec = compile_spec_probe_queries(
+                    item, "patch_measures", None, dict(item.get("baseline_measures") or {}),
+                    dict(item.get("baseline_functions") or {}) or None, planned_spec_probes
+                )
             if bprobes:
                 bok, bsig, _, _, _, _ = execute_candidate_probes(
                     bprobes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
                 )
-                if bok:
+                if bok and bsig is not None:
+                    if bspec:
+                        extra_sig, _, _ = execute_spec_probes_best_effort(
+                            bspec, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                        )
+                        bsig = bsig + extra_sig
                     baseline_sig = bsig
 
         base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context)
@@ -800,12 +982,22 @@ def run_alphadax_live(
                             compiled, sig, eng_ms, has_inf, all_blk, err_msg = execute_candidate_probes(
                                 probes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
                             )
+                            if compiled and sig is not None and planned_spec_probes:
+                                sqs = compile_spec_probe_queries(item, action, dax, measures, functions, planned_spec_probes)
+                                if sqs:
+                                    sp_sig, sp_ms, sp_inf = execute_spec_probes_best_effort(
+                                        sqs, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                                    )
+                                    if sp_sig:
+                                        sig = sig + sp_sig
+                                        eng_ms = round(eng_ms + sp_ms, 1)
+                                        has_inf = has_inf or sp_inf
                             if not compiled and err_msg:
                                 issues = [f"Tabular Engine compile error: {err_msg}"]
-                            elif compiled and is_perf and ap_cnt > 0:
+                            elif compiled and ap_cnt > 0:
                                 issues = [
-                                    "Performance anti-pattern detected (inline SUMMARIZE agg or FILTER over full fact table). "
-                                    "Use ADDCOLUMNS(SUMMARIZE(...)) and column filters."
+                                    "Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, or FILTER over full fact table). "
+                                    "Use ADDCOLUMNS(SUMMARIZE(...)), DIVIDE(), and column filters."
                                 ]
                             elif compiled and studio_inspect and attempt == 0 and attempt < repair_turns:
                                 anoms = detect_probe_anomalies(
@@ -985,6 +1177,14 @@ def run_alphadax_debate_live(
                 else:
                     issues = _syntax_only_repair_issues(act, dax, meas, external_syntax_fn, functions=fns)
                     if not issues:
+                        ap_cnt = 0
+                        if dax:
+                            ap = count_antipatterns(strip_measure_header(dax))
+                            ap_cnt = sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
+                        elif meas:
+                            for mv in meas.values():
+                                ap = count_antipatterns(strip_measure_header(mv))
+                                ap_cnt += sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
                         probes = build_generic_probe_queries(item, act, dax, meas, fns, schema_dims)
                         if probes:
                             comp_ok, sig, eng_ms, has_inf, all_blk, err_msg = execute_candidate_probes(
@@ -992,6 +1192,12 @@ def run_alphadax_debate_live(
                             )
                             if not comp_ok and err_msg:
                                 issues = [f"Tabular Engine compile error: {err_msg}"]
+                            elif comp_ok and ap_cnt > 0:
+                                comp_ok = False
+                                issues = [
+                                    "Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, or FILTER over full fact table). "
+                                    "Use ADDCOLUMNS(SUMMARIZE(...)), DIVIDE(), and column filters."
+                                ]
                         else:
                             comp_ok = True
                 if comp_ok:
@@ -1047,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-samples", type=int, default=4)
     ap.add_argument("--repair-turns", type=int, default=2)
     ap.add_argument("--studio-inspect", action="store_true", help="Show compiled candidates their live 5-slice output for self-verification")
+    ap.add_argument("--spec-probes", action="store_true", help="Author 1-2 blind spec-derived read-only EVALUATE probes per task to expose semantic edge-case bugs live")
     ap.add_argument("--save-candidates", type=Path, default=None, help="Save evaluated candidates JSON for downstream AlphaDAX-Debate")
     ap.add_argument("--cand-a", type=Path, default=None, help="Family A saved candidates JSON (for --mode debate)")
     ap.add_argument("--cand-b", type=Path, default=None, help="Family B saved candidates JSON (for --mode debate)")
@@ -1129,6 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
                 syntax_checker_cmd=syntax_label,
                 prune_context=not args.no_prune_context,
                 studio_inspect=args.studio_inspect,
+                spec_probes=args.spec_probes,
                 candidates_out=args.save_candidates,
                 checkpoint_path=args.out,
                 resume=args.resume,

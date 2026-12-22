@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from dax_eval.alphadax import (
     build_debate_messages,
+    build_generic_probe_queries,
+    build_spec_probe_planner_messages,
     build_studio_inspection_feedback,
     canonicalize_table,
     canonicalize_value,
+    compile_spec_probe_queries,
     detect_probe_anomalies,
     format_execution_diff,
     infer_generic_probe_dims,
+    parse_spec_probes,
     select_cross_family_mbr_winner,
     select_mbr_exec_winner,
 )
@@ -154,3 +158,69 @@ def test_studio_feedback_and_mbr_block_keep_baseline_without_baseline() -> None:
         has_baseline=False,
     )
     assert w["action"] == "author"
+
+
+def test_detect_probe_anomalies_flags_antipatterns_even_on_non_perf_tasks() -> None:
+    sig = (("union5", canonicalize_table([{"[slice]": "grand", "[k]": "ALL", "[v]": 10.0}])),)
+    flags = detect_probe_anomalies(sig, antipatterns=1, is_perf_task=False)
+    assert any("Performance anti-pattern detected" in f for f in flags)
+
+
+def test_generic_probe_includes_baseline_and_candidate_udfs_on_single_measure() -> None:
+    item = {
+        "id": "V2-UDF-01",
+        "measure_name": "Net Margin %",
+        "baseline_functions": {"SafeDiv": "(a, b) => DIVIDE(a, b)"},
+    }
+    probes = build_generic_probe_queries(
+        item, "author", "SafeDiv([Net], [Gross])", None, {"Clamp": "(x) => MAX(0, x)"}, [("Date", "FiscalYear")]
+    )
+    assert len(probes) == 1
+    q = probes[0][1]
+    assert "FUNCTION SafeDiv = (a, b) => DIVIDE(a, b)" in q
+    assert "FUNCTION Clamp = (x) => MAX(0, x)" in q
+    assert "MEASURE 'Sales'[Net Margin %] = SafeDiv([Net], [Gross])" in q
+
+
+def test_spec_probe_planner_parser_enforces_readonly_safety_and_wraps_candidate() -> None:
+    msgs = build_spec_probe_planner_messages(
+        {"id": "T1", "measure_name": "Share %", "prompt": "Compute ALLSELECTED share across categories."},
+        "# Schema\nSubcategory(Category)",
+    )
+    assert len(msgs) == 2 and "[Share %]" in msgs[1]["content"]
+
+    raw = '''<think>Plan two probes.</think>
+```json
+{"probes": [
+  {"name": "multi_cat", "evaluate": "EVALUATE CALCULATETABLE(SUMMARIZECOLUMNS('Subcategory'[Category], \\"V\\", [Share %]), TREATAS({\\"Bikes\\", \\"Clothes\\"}, 'Subcategory'[Category]))"},
+  {"name": "bad_ddl", "evaluate": "DEFINE MEASURE 'Sales'[X] = 1 EVALUATE ROW(\\"v\\", [X])"},
+  {"name": "bad_parens", "evaluate": "EVALUATE ROW(\\"v\\", [Share %]"},
+  {"name": "empty_test", "evaluate": "EVALUATE ROW(\\"v\\", CALCULATE([Share %], FILTER(VALUES('Subcategory'[Category]), FALSE())))"}
+]}
+```'''
+    parsed = parse_spec_probes(raw, max_probes=2)
+    assert [p[0] for p in parsed] == ["spec_multi_cat", "spec_empty_test"]
+    wrapped = compile_spec_probe_queries(
+        {"id": "T1", "measure_name": "Share %"}, "author", "DIVIDE([Net], CALCULATE([Net], ALLSELECTED('Subcategory')))", None, None, parsed
+    )
+    assert len(wrapped) == 2
+    assert wrapped[0][1].startswith("DEFINE\nMEASURE 'Sales'[Share %] = DIVIDE(")
+    assert "TREATAS(" in wrapped[0][1]
+
+
+def test_patch_measures_generic_probe_includes_define_and_functions() -> None:
+    item = {
+        "id": "V2-PATCH-01",
+        "baseline_measures": {"Base": "SUM(Sales[Qty])"},
+        "baseline_functions": {"SafeDiv": "(a, b) => DIVIDE(a, b)"},
+    }
+    probes = build_generic_probe_queries(
+        item,
+        "patch_measures",
+        None,
+        {"Rate": "SafeDiv([Base], 10)"},
+        None,
+        [("Date", "FiscalYear")],
+    )
+    assert probes and probes[0][1].startswith("DEFINE\nFUNCTION SafeDiv =")
+    assert "MEASURE 'Sales'[Rate] =" in probes[0][1]
