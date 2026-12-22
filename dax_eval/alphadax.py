@@ -49,6 +49,15 @@ from dax_eval.runner import _chat_completion_with_usage
 
 PERF_ANTIPATTERN_KEYS = {"filter_entire_fact_table", "summarize_inline_agg", "iferror", "correlated_earlier_filter"}
 BASELINE_ONLY_ACTIONS = {"fix", "optimize", "optimize_perf", "keep_baseline"}
+_PERF_PROMPT_RE = re.compile(
+    r"\b(?:optimi[sz]\w*|speed\s+up|faster|slow\w*|performance|times?\s+out|timeout|vertipaq|formula\s+engine|storage\s+engine|callback)\b",
+    re.IGNORECASE,
+)
+
+
+def is_perf_prompt(prompt: str | None) -> bool:
+    """Detect performance-rewrite prompts where matching unmodified baseline numbers is desired."""
+    return bool(_PERF_PROMPT_RE.search(str(prompt or "")))
 
 # Diverse reasoning framings to decorrelate errors across N candidates (zero benchmark hints)
 DIVERSE_HINTS: tuple[str, ...] = (
@@ -371,22 +380,42 @@ def compile_spec_probe_queries(
     return [(pname, f"{header}{ev}") for pname, ev in spec_probes]
 
 
-def format_probe_preview(sig: tuple[Any, ...] | None, max_lines: int = 16) -> str:
-    """Render a compact plain-text preview of generic probe outputs for self-inspection (zero leakage)."""
+def format_probe_preview(sig: tuple[Any, ...] | None, max_lines: int = 24) -> str:
+    """Render a compact plain-text preview ensuring grand, empty, and all spec_* probes stay visible."""
     if not sig:
         return "(no probe output)"
-    lines: list[str] = []
+    priority_lines: list[str] = []
+    dim_buckets: dict[str, list[str]] = defaultdict(list)
+    spec_lines: list[str] = []
     for pname, rows in sig:
+        is_spec = str(pname).startswith("spec_")
         for row in rows:
             kv = {k.strip("[]"): (v[1] if len(v) > 1 else v[0]) for k, v in row}
             if "slice" in kv and "k" in kv and "v" in kv:
-                lines.append(f"  {kv['slice']:5s} | {str(kv['k']) or '(blank)':14s} = {kv['v']}")
+                sl = str(kv["slice"])
+                line = f"  {sl:5s} | {str(kv['k']) or '(blank)':14s} = {kv['v']}"
+                if sl in ("grand", "empty"):
+                    priority_lines.append(line)
+                else:
+                    dim_buckets[sl].append(line)
             else:
                 parts = ", ".join(f"{k}={v}" for k, v in kv.items())
-                lines.append(f"  {pname}: {parts}")
-            if len(lines) >= max_lines:
-                lines.append("  ...")
-                return "\n".join(lines)
+                line = f"  {pname}: {parts}"
+                if is_spec:
+                    spec_lines.append(line)
+                else:
+                    priority_lines.append(line)
+    # Assemble: grand/empty first, then up to 3 rows per dim, then ALL spec_* probe rows
+    lines: list[str] = list(priority_lines)
+    dim_budget = max(3, max_lines - len(lines) - min(len(spec_lines), 10))
+    dim_rows: list[str] = []
+    for sl in sorted(dim_buckets.keys()):
+        dim_rows.extend(dim_buckets[sl][:3])
+    lines.extend(dim_rows[:dim_budget])
+    if spec_lines:
+        lines.extend(spec_lines[: max(4, max_lines - len(lines))])
+    if len(lines) > max_lines:
+        lines = lines[:max_lines] + ["  ..."]
     return "\n".join(lines) if lines else "(empty result)"
 
 
@@ -600,6 +629,27 @@ def execute_spec_probes_best_effort(
     return (tuple(sig_parts), round(total_ms, 1), any_inf)
 
 
+def _project_sig_to_keys(sig: tuple[Any, ...] | None, common_keys: set[str]) -> tuple[Any, ...] | None:
+    """Project a probe signature onto shared probe names so one transient spec-probe drop never splits identical clusters."""
+    if sig is None or not common_keys:
+        return sig
+    projected = tuple(part for part in sig if isinstance(part, tuple) and len(part) == 2 and str(part[0]) in common_keys)
+    return projected if projected else sig
+
+
+def _shared_probe_keys(cands: list[dict[str, Any]]) -> set[str]:
+    key_sets: list[set[str]] = []
+    for c in cands:
+        s = c.get("sig")
+        if isinstance(s, tuple) and s:
+            ks = {str(part[0]) for part in s if isinstance(part, tuple) and len(part) == 2}
+            if ks:
+                key_sets.append(ks)
+    if not key_sets:
+        return set()
+    return set.intersection(*key_sets)
+
+
 def select_mbr_exec_winner(
     candidates: list[dict[str, Any]],
     *,
@@ -635,10 +685,12 @@ def select_mbr_exec_winner(
             and c.get("sig") is not None
         ]
 
-    # Cluster compiled DAX candidates by exact executed result-table signature
+    # Cluster compiled DAX candidates by exact executed result-table signature over shared probe keys
+    common_keys = _shared_probe_keys(compiled_dax)
+    eff_baseline_sig = _project_sig_to_keys(baseline_sig, common_keys) if (baseline_sig and common_keys) else baseline_sig
     clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for c in compiled_dax:
-        clusters[c["sig"]].append(c)
+        clusters[_project_sig_to_keys(c["sig"], common_keys)].append(c)
 
     # Check if compiled DAX candidates are non-degenerate
     any_non_blank_cluster = any(
@@ -668,7 +720,7 @@ def select_mbr_exec_winner(
 
     # Deterministic baseline-parity boost for keep_baseline (only when NOT a perf optimization rewrite)
     keep_score = float(len(keep_votes))
-    if has_baseline and not is_perf_task and baseline_sig is not None and best_cluster_sig == baseline_sig:
+    if has_baseline and not is_perf_task and eff_baseline_sig is not None and best_cluster_sig == eff_baseline_sig:
         # Candidates compiled to the EXACT SAME numbers as the unmodified baseline across all probe slices!
         keep_score += 1.5
 
@@ -679,9 +731,9 @@ def select_mbr_exec_winner(
 
     # Keep baseline wins if it outscores every DAX cluster (or deterministic baseline parity confirmed!)
     if keep_votes and keep_score >= best_cluster_score:
-        return {**keep_votes[0], "mbr_reason": f"keep_baseline_consensus({len(keep_votes)}/{len(candidates)},parity={best_cluster_sig == baseline_sig})"}
+        return {**keep_votes[0], "mbr_reason": f"keep_baseline_consensus({len(keep_votes)}/{len(candidates)},parity={best_cluster_sig == eff_baseline_sig})"}
 
-    if has_baseline and not is_perf_task and baseline_sig is not None and best_cluster_sig == baseline_sig and keep_votes:
+    if has_baseline and not is_perf_task and eff_baseline_sig is not None and best_cluster_sig == eff_baseline_sig and keep_votes:
         return {**keep_votes[0], "mbr_reason": "deterministic_baseline_parity"}
 
     if best_cluster:
@@ -766,9 +818,11 @@ def select_cross_family_mbr_winner(
             and c.get("compiled")
             and c.get("sig") is not None
         ]
+    common_keys = _shared_probe_keys(compiled_dax)
+    eff_baseline_sig = _project_sig_to_keys(baseline_sig, common_keys) if (baseline_sig and common_keys) else baseline_sig
     clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for c in compiled_dax:
-        clusters[c["sig"]].append(c)
+        clusters[_project_sig_to_keys(c["sig"], common_keys)].append(c)
 
     any_non_blank = any(any(not c.get("all_blank") for c in grp) for grp in clusters.values())
 
@@ -801,13 +855,13 @@ def select_cross_family_mbr_winner(
     abstain_sc = float(len(abstain_votes)) + 1.5 * max(0, abstain_fams - 1)
     keep_fams = len({c.get("family_source", "") for c in keep_votes})
     keep_sc = float(len(keep_votes)) + 1.5 * max(0, keep_fams - 1)
-    if has_baseline and not is_perf_task and baseline_sig is not None and best_sig == baseline_sig:
+    if has_baseline and not is_perf_task and eff_baseline_sig is not None and best_sig == eff_baseline_sig:
         keep_sc += 2.0
 
     if abstain_votes and abstain_sc >= max(best_sc, keep_sc):
         return {**abstain_votes[0], "mbr_reason": f"xfam_abstain({len(abstain_votes)}/{len(flat)},fams={abstain_fams})"}
     if keep_votes and keep_sc >= best_sc:
-        return {**keep_votes[0], "mbr_reason": f"xfam_keep({len(keep_votes)}/{len(flat)},fams={keep_fams},parity={best_sig == baseline_sig})"}
+        return {**keep_votes[0], "mbr_reason": f"xfam_keep({len(keep_votes)}/{len(flat)},fams={keep_fams},parity={best_sig == eff_baseline_sig})"}
     if best_cluster:
         def _rank(c: dict[str, Any]) -> tuple[int, int, int, float, int]:
             act = str(c.get("action") or "")
@@ -912,7 +966,7 @@ def run_alphadax_live(
 
         # Precompute generic (+ spec) baseline signature if baseline exists (for deterministic keep_baseline parity!)
         has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
-        is_perf = "optimi" in str(item.get("prompt") or "").lower() or "slow" in str(item.get("prompt") or "").lower()
+        is_perf = is_perf_prompt(item.get("prompt"))
         baseline_sig: tuple[Any, ...] | None = None
         if has_base and not is_perf:
             if item.get("baseline_dax"):
@@ -956,6 +1010,8 @@ def run_alphadax_live(
             all_blk = True
             ap_cnt = 0
             raw = ""
+            inspected = False
+            best_cand: dict[str, Any] | None = None
 
             for attempt in range(max(0, repair_turns) + 1):
                 raw, ms, toks = _chat_completion_with_usage(
@@ -972,6 +1028,12 @@ def run_alphadax_live(
                 tot_ms += ms
                 tot_toks += toks
                 action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
+                compiled = False
+                sig = None
+                eng_ms = 0.0
+                has_inf = False
+                all_blk = True
+                ap_cnt = 0
 
                 issues: list[str] = []
                 if action in ("keep_baseline", "abstain_missing_schema"):
@@ -982,6 +1044,11 @@ def run_alphadax_live(
                         ]
                     else:
                         compiled = True
+                        best_cand = {
+                            "action": action, "dax": dax, "measures": measures, "functions": functions, "why": why,
+                            "compiled": True, "sig": None, "engine_ms": 0.0, "antipatterns": 0,
+                            "has_inf_nan": False, "all_blank": False, "raw": raw,
+                        }
                         break
 
                 if not issues:
@@ -1031,29 +1098,39 @@ def run_alphadax_live(
                                     "or O(N^2) correlated FILTER(..., EARLIER(...)) loop). "
                                     "Use ADDCOLUMNS(SUMMARIZE(...)), single-pass GROUPBY aggregation, DIVIDE(), and column filters."
                                 ]
-                            elif compiled and studio_inspect and attempt == 0 and attempt < repair_turns:
-                                anoms = detect_probe_anomalies(
-                                    sig,
-                                    has_inf_nan=has_inf,
-                                    all_blank=all_blk,
-                                    antipatterns=ap_cnt,
-                                    is_perf_task=is_perf,
-                                    has_baseline=has_base,
-                                    baseline_sig=baseline_sig,
-                                )
-                                bprev = format_probe_preview(baseline_sig) if baseline_sig else None
-                                fb_inspect = build_studio_inspection_feedback(
-                                    action, sig, anoms, baseline_preview=bprev, has_baseline=has_base
-                                )
-                                msgs = [
-                                    dict(base_msgs[0]),
-                                    {"role": "user", "content": base_msgs[1]["content"] + hint},
-                                    {"role": "assistant", "content": raw},
-                                    {"role": "user", "content": fb_inspect},
-                                ]
-                                continue
                         else:
                             compiled = True
+
+                cur_cand = {
+                    "action": action, "dax": dax, "measures": measures, "functions": functions, "why": why,
+                    "compiled": compiled, "sig": sig, "engine_ms": eng_ms, "antipatterns": ap_cnt,
+                    "has_inf_nan": has_inf, "all_blank": all_blk, "raw": raw,
+                }
+                if best_cand is None or (compiled and not issues) or (compiled and not best_cand.get("compiled")):
+                    best_cand = cur_cand
+
+                if compiled and not issues and studio_inspect and not inspected and attempt < repair_turns:
+                    inspected = True
+                    anoms = detect_probe_anomalies(
+                        sig,
+                        has_inf_nan=has_inf,
+                        all_blank=all_blk,
+                        antipatterns=ap_cnt,
+                        is_perf_task=is_perf,
+                        has_baseline=has_base,
+                        baseline_sig=baseline_sig,
+                    )
+                    bprev = format_probe_preview(baseline_sig) if baseline_sig else None
+                    fb_inspect = build_studio_inspection_feedback(
+                        action, sig, anoms, baseline_preview=bprev, has_baseline=has_base
+                    )
+                    msgs = [
+                        dict(base_msgs[0]),
+                        {"role": "user", "content": base_msgs[1]["content"] + hint},
+                        {"role": "assistant", "content": raw},
+                        {"role": "user", "content": fb_inspect},
+                    ]
+                    continue
 
                 if not issues or attempt >= repair_turns:
                     break
@@ -1076,21 +1153,13 @@ def run_alphadax_live(
                     {"role": "user", "content": feedback},
                 ]
 
-            candidates.append({
-                "action": action,
-                "dax": dax,
-                "measures": measures,
-                "functions": functions,
-                "why": why,
-                "compiled": compiled,
-                "sig": sig,
-                "engine_ms": eng_ms,
-                "antipatterns": ap_cnt,
-                "has_inf_nan": has_inf,
-                "all_blank": all_blk,
-                "raw": raw,
-            })
-            saved_cands[f"{item['id']}__k{k}"] = _json_safe(candidates[-1])
+            final_cand = best_cand or {
+                "action": action, "dax": dax, "measures": measures, "functions": functions, "why": why,
+                "compiled": compiled, "sig": sig, "engine_ms": eng_ms, "antipatterns": ap_cnt,
+                "has_inf_nan": has_inf, "all_blank": all_blk, "raw": raw,
+            }
+            candidates.append(final_cand)
+            saved_cands[f"{item['id']}__k{k}"] = _json_safe(final_cand)
 
         winner = select_mbr_exec_winner(
             candidates, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf
@@ -1157,7 +1226,7 @@ def run_alphadax_debate_live(
     for idx, item in enumerate(items):
         iid = item["id"]
         has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
-        is_perf = "optimi" in str(item.get("prompt") or "").lower() or "slow" in str(item.get("prompt") or "").lower()
+        is_perf = is_perf_prompt(item.get("prompt"))
         baseline_sig = None
         baseline_preview = None
         if has_base:
@@ -1177,13 +1246,33 @@ def run_alphadax_debate_live(
                     baseline_sig = bsig
                     baseline_preview = format_probe_preview(bsig)
 
-        ca = dict(cands_a.get(iid) or cands_a.get(f"{iid}__k0") or {"action": "parse_error", "compiled": False, "sig": None})
-        cb = dict(cands_b.get(iid) or cands_b.get(f"{iid}__k0") or {"action": "parse_error", "compiled": False, "sig": None})
-        ca["sig"] = deserialize_sig(ca.get("sig"))
-        cb["sig"] = deserialize_sig(cb.get("sig"))
+        def _pick_family_champion(pool: dict[str, dict[str, Any]]) -> dict[str, Any]:
+            if iid in pool:
+                c = dict(pool[iid])
+                c["sig"] = deserialize_sig(c.get("sig"))
+                return c
+            ks: list[dict[str, Any]] = []
+            k_i = 0
+            while f"{iid}__k{k_i}" in pool:
+                c = dict(pool[f"{iid}__k{k_i}"])
+                c["sig"] = deserialize_sig(c.get("sig"))
+                ks.append(c)
+                k_i += 1
+            if ks:
+                return select_mbr_exec_winner(ks, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf)
+            return {"action": "parse_error", "compiled": False, "sig": None}
+
+        ca = _pick_family_champion(cands_a)
+        cb = _pick_family_champion(cands_b)
 
         same_restraint = ca.get("action") in ("keep_baseline", "abstain_missing_schema") and ca.get("action") == cb.get("action")
-        same_exec = bool(ca.get("compiled") and cb.get("compiled") and ca.get("sig") is not None and ca.get("sig") == cb.get("sig") and not ca.get("has_inf_nan"))
+        ckeys = _shared_probe_keys([ca, cb])
+        same_exec = bool(
+            ca.get("compiled") and cb.get("compiled")
+            and ca.get("sig") is not None and cb.get("sig") is not None
+            and _project_sig_to_keys(ca.get("sig"), ckeys) == _project_sig_to_keys(cb.get("sig"), ckeys)
+            and not ca.get("has_inf_nan")
+        )
 
         if same_restraint or same_exec:
             winner = select_mbr_exec_winner([ca, cb], baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf)

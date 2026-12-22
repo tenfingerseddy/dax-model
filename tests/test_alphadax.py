@@ -12,7 +12,9 @@ from dax_eval.alphadax import (
     compile_spec_probe_queries,
     detect_probe_anomalies,
     format_execution_diff,
+    format_probe_preview,
     infer_generic_probe_dims,
+    is_perf_prompt,
     parse_spec_probes,
     select_cross_family_mbr_winner,
     select_mbr_exec_winner,
@@ -282,3 +284,76 @@ def test_orderby_table_arg_and_udf_arity_preflight_zero_fp_on_hard_v2() -> None:
             assert check_udf_arities(it["gold_dax"], baseline_functions=bfns, candidate_functions=gfns) == [], it["id"]
         for mn, mv in (it.get("gold_measures") or {}).items():
             assert check_udf_arities(mv, baseline_functions=bfns, candidate_functions=gfns) == [], f"{it['id']}:{mn}"
+
+
+def test_five_opus_audit_harness_fixes(monkeypatch) -> None:
+    import json
+    import dax_eval.alphadax as A
+
+    # 1. is_perf_prompt catches all 3 Hard v2 speed tasks and 0 keep_baseline tasks
+    assert is_perf_prompt("Speed up the order consistency score.")
+    assert is_perf_prompt("Performance incident: measure times out on Region x Category matrices.")
+    assert not is_perf_prompt("Code review audit: An automated DAX linter flagged 3 warnings on existing measure.")
+
+    # 2. format_probe_preview keeps grand, empty, AND spec_* probes visible even when dims have 18+ rows
+    rows_many = [{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}]
+    rows_many += [{"[slice]": f"dim{d}", "[k]": f"m{d}{j}", "[v]": 100.0 + j + d} for d in range(3) for j in range(6)]
+    rows_many.append({"[slice]": "empty", "[k]": "NONE", "[v]": None})
+    sig_with_spec = (
+        ("union5", canonicalize_table(rows_many)),
+        ("spec_edge", canonicalize_table([{"[x]": 12345.0}])),
+    )
+    pv = format_probe_preview(sig_with_spec)
+    assert "12345" in pv and "NONE" in pv and "ALL" in pv
+
+    # 3. One transiently dropped spec probe must not split identical candidates into separate clusters
+    s1 = (("union5", (("grand", 1),)), ("spec_a", (("x", 2),)))
+    s2 = (("union5", (("grand", 1),)),)
+    c1 = {"action": "author", "dax": "A", "measures": None, "compiled": True, "sig": s1, "engine_ms": 10.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False}
+    c2 = {"action": "author", "dax": "B", "measures": None, "compiled": True, "sig": s2, "engine_ms": 20.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False}
+    w_drop = select_mbr_exec_winner([c1, c2])
+    assert "exec_cluster(2/2,clusters=1)" in w_drop["mbr_reason"]
+
+    # 4 & 5. Live loop runs studio inspection AFTER compile repair (attempt > 0) AND never lets a broken rewrite overwrite a compiled draft
+    seen: list[str] = []
+    graded: list[tuple[str, str | None]] = []
+    good = "CALCULATE(SUM('Sales'[Quantity]))"
+    bad = "CALCULATE(SUM('Sales'[Nope]))"
+    item = {"id": "T-FIX", "prompt": "Compute quantity", "measure_name": "Qty", "expect_action": "author"}
+
+    def fake_exec(w, d, q, access_token=None):
+        if "Nope" in q:
+            raise RuntimeError("Column Nope not found")
+        return [{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0
+
+    def fake_grade(it, act, dax, **kw):
+        graded.append((act, dax))
+        return {"id": it["id"], "passed": True, "family": "x", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"}
+
+    monkeypatch.setattr(A, "execute_dax", fake_exec)
+    monkeypatch.setattr(A, "grade_hard_item", fake_grade)
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+
+    # Case A: compile error on attempt 0 -> compiles on attempt 1 -> MUST receive Studio inspection on attempt 2!
+    script_a = iter([
+        json.dumps({"action": "author", "dax": bad, "why": "draft1"}),
+        json.dumps({"action": "author", "dax": good, "why": "fixed"}),
+        json.dumps({"action": "author", "dax": good, "why": "inspected"}),
+    ])
+    monkeypatch.setattr(A, "_chat_completion_with_usage", lambda **kw: (seen.append(kw["messages"][-1]["content"]) or next(script_a), 1.0, 1))
+    A.run_alphadax_live([item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, studio_inspect=True, prune_context=False)
+    assert any("compiled cleanly" in s for s in seen)
+    assert graded[-1] == ("author", good)
+
+    # Case B: compiles on attempt 0 -> breaks after inspection on attempt 1 & 2 -> MUST retain compiled attempt 0!
+    seen.clear()
+    graded.clear()
+    script_b = iter([
+        json.dumps({"action": "author", "dax": good, "why": "draft1"}),
+        json.dumps({"action": "author", "dax": bad, "why": "broke1"}),
+        json.dumps({"action": "author", "dax": bad, "why": "broke2"}),
+    ])
+    monkeypatch.setattr(A, "_chat_completion_with_usage", lambda **kw: (seen.append(kw["messages"][-1]["content"]) or next(script_b), 1.0, 1))
+    out_b = A.run_alphadax_live([item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, studio_inspect=True, prune_context=False)
+    assert out_b["records"][0]["candidates_compiled"] == 1
+    assert graded[-1] == ("author", good)
