@@ -224,3 +224,32 @@ def test_patch_measures_generic_probe_includes_define_and_functions() -> None:
     )
     assert probes and probes[0][1].startswith("DEFINE\nFUNCTION SafeDiv =")
     assert "MEASURE 'Sales'[Rate] =" in probes[0][1]
+
+
+def test_mbr_exec_rejects_baseline_only_actions_when_no_baseline_given() -> None:
+    sig_fix = (("union5", canonicalize_table([{"[slice]": "grand", "[k]": "ALL", "[v]": 1.0}])),)
+    sig_auth = (("union5", canonicalize_table([{"[slice]": "grand", "[k]": "ALL", "[v]": 2.0}])),)
+    w = select_mbr_exec_winner(
+        [
+            {"action": "fix", "dax": "WRONG_ACT_FAST", "compiled": True, "sig": sig_fix, "engine_ms": 10.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False},
+            {"action": "author", "dax": "RIGHT_ACT_SLOW", "compiled": True, "sig": sig_auth, "engine_ms": 500.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False},
+        ],
+        has_baseline=False,
+    )
+    assert w["action"] == "author"
+    assert w["dax"] == "RIGHT_ACT_SLOW"
+
+
+def test_bracket_dot_trap_and_correlated_earlier_antipattern() -> None:
+    from dax_eval.checker import check_dax_compile_traps, count_antipatterns
+
+    traps = check_dax_compile_traps('SELECTCOLUMNS(T, "Region", [Store].[Region])')
+    assert any("bracket_dot_column_ref" in t for t in traps)
+
+    clean_traps = check_dax_compile_traps("SELECTCOLUMNS(T, \"Region\", 'Store'[Region])")
+    assert not any("bracket_dot_column_ref" in t for t in clean_traps)
+
+    ap = count_antipatterns(
+        "ADDCOLUMNS(G, \"@Days\", COUNTROWS(FILTER(__custDay, 'Sales'[CustomerKey] = EARLIER('Sales'[CustomerKey]))))"
+    )
+    assert ap["correlated_earlier_filter"] == 1

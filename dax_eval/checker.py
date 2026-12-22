@@ -348,6 +348,12 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 "(expected at least 3 arguments, got 2)."
             )
 
+    if re.search(r"\[[^\]\n]+\]\s*\.\s*\[[^\]\n]+\]", cleaned):
+        traps.append(
+            "bracket_dot_column_ref: DAX does not use MDX dot notation [Table].[Column]; "
+            "write 'Table'[Column] instead."
+        )
+
     return traps
 
 
@@ -563,6 +569,14 @@ def count_antipatterns(expr: str) -> dict[str, int]:
             if len(args) >= 2 and CALLBACK_BRANCH_RE.search(args[1]):
                 iterator_callbacks += 1
 
+    correlated_earlier_filters = len(
+        re.findall(
+            r"\b(?:MAXX|MINX|SUMX|AVERAGEX|COUNTROWS)\s*\(\s*FILTER\s*\([^)]*\bEARLIER\s*\(",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    )
+
     counts = {
         "iferror": len(IFERROR_RE.findall(cleaned)),
         "raw_div": len(re.findall(r"(?<![A-Za-z0-9_])/(?![/*])", cleaned)),
@@ -573,6 +587,7 @@ def count_antipatterns(expr: str) -> dict[str, int]:
         "iterator_callback": iterator_callbacks,
         "summarize_inline_agg": summarize_inline_aggs,
         "scalar_var_in_calculate": scalar_var_calc,
+        "correlated_earlier_filter": correlated_earlier_filters,
         "repeated_time_calc": repeated_time_calc,
     }
     counts["total"] = sum(counts.values())

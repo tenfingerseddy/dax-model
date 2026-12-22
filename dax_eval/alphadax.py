@@ -47,7 +47,8 @@ from dax_eval.hard_runner import (
 from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker, make_jsonl_syntax_checker
 from dax_eval.runner import _chat_completion_with_usage
 
-PERF_ANTIPATTERN_KEYS = {"filter_entire_fact_table", "summarize_inline_agg", "iferror"}
+PERF_ANTIPATTERN_KEYS = {"filter_entire_fact_table", "summarize_inline_agg", "iferror", "correlated_earlier_filter"}
+BASELINE_ONLY_ACTIONS = {"fix", "optimize", "optimize_perf", "keep_baseline"}
 
 # Diverse reasoning framings to decorrelate errors across N candidates (zero benchmark hints)
 DIVERSE_HINTS: tuple[str, ...] = (
@@ -615,15 +616,24 @@ def select_mbr_exec_winner(
     if not candidates:
         return {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "no_candidates"}
 
-    # Separate valid restraint votes vs compiled DAX candidates (ignore impossible keep_baseline when no baseline exists)
+    # Separate valid restraint votes vs compiled DAX candidates (ignore baseline-only actions when no baseline exists)
     abstain_votes = [c for c in candidates if c["action"] == "abstain_missing_schema"]
     keep_votes = [c for c in candidates if c["action"] == "keep_baseline" and has_baseline]
     compiled_dax = [
         c for c in candidates
         if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+        and (has_baseline or c["action"] not in BASELINE_ONLY_ACTIONS)
         and c.get("compiled")
         and c.get("sig") is not None
     ]
+    if not compiled_dax and not has_baseline:
+        # Fallback if every compiled candidate used a baseline-only action label
+        compiled_dax = [
+            c for c in candidates
+            if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+            and c.get("compiled")
+            and c.get("sig") is not None
+        ]
 
     # Cluster compiled DAX candidates by exact executed result-table signature
     clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
@@ -745,9 +755,17 @@ def select_cross_family_mbr_winner(
     compiled_dax = [
         c for c in flat
         if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+        and (has_baseline or c["action"] not in BASELINE_ONLY_ACTIONS)
         and c.get("compiled")
         and c.get("sig") is not None
     ]
+    if not compiled_dax and not has_baseline:
+        compiled_dax = [
+            c for c in flat
+            if c["action"] not in ("abstain_missing_schema", "keep_baseline", "parse_error", "missing")
+            and c.get("compiled")
+            and c.get("sig") is not None
+        ]
     clusters: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for c in compiled_dax:
         clusters[c["sig"]].append(c)
@@ -955,17 +973,29 @@ def run_alphadax_live(
                 tot_toks += toks
                 action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
 
-                if action in ("keep_baseline", "abstain_missing_schema"):
-                    compiled = True
-                    break
-
                 issues: list[str] = []
-                if action == "parse_error":
-                    issues = ["Return ONE valid JSON object with action, dax/measures/functions, and why."]
-                else:
-                    issues = _syntax_only_repair_issues(
-                        action, dax, measures, external_syntax_fn, functions=functions
-                    )
+                if action in ("keep_baseline", "abstain_missing_schema"):
+                    if action == "keep_baseline" and not has_base:
+                        issues = [
+                            "No baseline measure was provided in the prompt; NEVER use 'keep_baseline'. "
+                            "Use 'author', 'author_query', or 'abstain_missing_schema'."
+                        ]
+                    else:
+                        compiled = True
+                        break
+
+                if not issues:
+                    if action == "parse_error":
+                        issues = ["Return ONE valid JSON object with action, dax/measures/functions, and why."]
+                    elif not has_base and action in BASELINE_ONLY_ACTIONS:
+                        issues = [
+                            f"Invalid action '{action}': no baseline measure was provided in the prompt. "
+                            "Use 'author' (or 'author_query' / 'abstain_missing_schema') instead."
+                        ]
+                    else:
+                        issues = _syntax_only_repair_issues(
+                            action, dax, measures, external_syntax_fn, functions=functions
+                        )
                     if not issues:
                         # Count anti-patterns
                         ap_cnt = 0
@@ -996,8 +1026,9 @@ def run_alphadax_live(
                                 issues = [f"Tabular Engine compile error: {err_msg}"]
                             elif compiled and ap_cnt > 0:
                                 issues = [
-                                    "Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, or FILTER over full fact table). "
-                                    "Use ADDCOLUMNS(SUMMARIZE(...)), DIVIDE(), and column filters."
+                                    "Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, FILTER over full fact table, "
+                                    "or O(N^2) correlated FILTER(..., EARLIER(...)) loop). "
+                                    "Use ADDCOLUMNS(SUMMARIZE(...)), single-pass GROUPBY aggregation, DIVIDE(), and column filters."
                                 ]
                             elif compiled and studio_inspect and attempt == 0 and attempt < repair_turns:
                                 anoms = detect_probe_anomalies(
@@ -1028,7 +1059,7 @@ def run_alphadax_live(
 
                 keep_note = (
                     f"Keep the EXACT same JSON 'action' value ('{action}') as your previous turn. "
-                    if action != "parse_error"
+                    if action != "parse_error" and (has_base or action not in BASELINE_ONLY_ACTIONS)
                     else ""
                 )
                 feedback = (
