@@ -31,6 +31,7 @@ from dax_eval.checker import (
     count_antipatterns,
     strip_measure_header,
 )
+from dax_eval.grammar import build_dax_llguidance_grammar
 from dax_eval.hard_runner import (
     DEFAULT_HARD_SUITE,
     _extract_fabric_error_text,
@@ -899,6 +900,7 @@ def run_alphadax_live(
     candidates_out: Path | None = None,
     checkpoint_path: Path | None = None,
     resume: bool = False,
+    llguidance: str = "off",
 ) -> dict[str, Any]:
     """Run AlphaDAX (N diverse candidates + live compile repair + optional live Studio self-inspect + MBR-Exec)."""
     schema_dims = infer_generic_probe_dims(schema_text)
@@ -994,6 +996,11 @@ def run_alphadax_live(
                     baseline_sig = bsig
 
         base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context)
+        item_grammar = (
+            build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
+            if llguidance and llguidance != "off"
+            else None
+        )
         candidates: list[dict[str, Any]] = []
         tot_ms = 0.0
         tot_toks = 0
@@ -1024,6 +1031,7 @@ def run_alphadax_live(
                     presence_penalty=presence_penalty,
                     seed=seed + k * 17 + attempt,
                     api_key=api_key,
+                    grammar=item_grammar,
                 )
                 tot_ms += ms
                 tot_toks += toks
@@ -1218,6 +1226,7 @@ def run_alphadax_debate_live(
     external_syntax_fn: ExternalSyntaxFn | None = None,
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
+    llguidance: str = "off",
 ) -> dict[str, Any]:
     """Run Cross-Family Execution-Diff Debate: consensus fast-path + live pairwise arbitration."""
     schema_dims = infer_generic_probe_dims(schema_text)
@@ -1282,11 +1291,17 @@ def run_alphadax_debate_live(
             msgs = build_debate_messages(
                 item, schema_text, first, second, baseline_preview=baseline_preview, prune_context=prune_context
             )
+            item_grammar = (
+                build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
+                if llguidance and llguidance != "off"
+                else None
+            )
             chosen: dict[str, Any] | None = None
             for attempt in range(2):
                 raw, _, _ = _chat_completion_with_usage(
                     base_url=base_url, model=model, messages=msgs, max_tokens=max_tokens,
                     temperature=max(0.2, temperature - 0.1 * attempt), seed=seed + idx + attempt, api_key=api_key,
+                    grammar=item_grammar,
                 )
                 act, dax, meas, fns, why = extract_hard_candidate_v2(raw)
                 comp_ok, sig, eng_ms, has_inf, all_blk, ap_cnt = False, None, 0.0, False, True, 0
@@ -1389,6 +1404,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--syntax-checker-cmd", default=os.environ.get("DAX_PARSER_CMD"))
     ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
     ap.add_argument("--no-prune-context", action="store_true")
+    ap.add_argument(
+        "--llguidance",
+        choices=["off", "json", "dax_schema"],
+        default="off",
+        help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
+    )
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
@@ -1437,6 +1458,7 @@ def main(argv: list[str] | None = None) -> int:
                 external_syntax_fn=ext_fn,
                 syntax_checker_cmd=syntax_label,
                 prune_context=not args.no_prune_context,
+                llguidance=args.llguidance,
             )
         else:
             summary = run_alphadax_live(
@@ -1464,6 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidates_out=args.save_candidates,
                 checkpoint_path=args.out,
                 resume=args.resume,
+                llguidance=args.llguidance,
             )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

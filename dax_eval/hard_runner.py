@@ -44,6 +44,7 @@ from dax_eval.checker import (
     strip_measure_header,
 )
 from dax_eval.context_pruner import prune_model_context
+from dax_eval.grammar import build_dax_llguidance_grammar
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
     make_command_syntax_checker,
@@ -1083,6 +1084,7 @@ def run_hard_live(
     checkpoint_path: Path | None = None,
     resume: bool = False,
     prune_context: bool = False,
+    llguidance: str = "off",
 ) -> dict[str, Any]:
     """Evaluate any live OpenAI-compatible model directly on DAX-Bench Hard v1 or v2."""
     done_by_id: dict[str, dict[str, Any]] = {}
@@ -1100,6 +1102,11 @@ def run_hard_live(
 
     def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
         messages = build_hard_messages(item, schema_text, prune_context=prune_context)
+        item_grammar = (
+            build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
+            if llguidance and llguidance != "off"
+            else None
+        )
         total_ms = 0.0
         total_tokens = 0
         rounds = 0
@@ -1118,6 +1125,7 @@ def run_hard_live(
                 seed=seed,
                 api_key=api_key,
                 retries=retries,
+                grammar=item_grammar,
             )
             total_ms += ms
             total_tokens += comp_tokens
@@ -1373,6 +1381,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Prune 20+ measure TMDL prompts via exact dependency-graph closure before sending to the model",
     )
+    ap.add_argument(
+        "--llguidance",
+        choices=["off", "json", "dax_schema"],
+        default="off",
+        help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
+    )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -1522,6 +1536,7 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint_path=args.out,
                 resume=args.resume,
                 prune_context=args.prune_context,
+                llguidance=args.llguidance,
             )
             if args.out:
                 args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

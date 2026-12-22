@@ -24,6 +24,7 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
+from dax_eval.grammar import build_dax_llguidance_grammar
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
     make_command_syntax_checker,
@@ -48,6 +49,7 @@ def _chat_completion_with_usage(
     top_p: float | None = None,
     presence_penalty: float | None = None,
     seed: int = 42,
+    grammar: str | None = None,
 ) -> tuple[str, float, int]:
     """Send one OpenAI-compatible /v1/chat/completions request with transient retries.
 
@@ -64,6 +66,8 @@ def _chat_completion_with_usage(
         payload["top_p"] = top_p
     if presence_penalty is not None:
         payload["presence_penalty"] = presence_penalty
+    if grammar:
+        payload["grammar"] = grammar
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -211,8 +215,14 @@ def _eval_one_live_item(
     self_repair: int,
     retries: int,
     external_syntax_fn: ExternalSyntaxFn | None,
+    llguidance: str = "off",
 ) -> dict[str, Any]:
     messages = build_messages(item)
+    item_grammar = (
+        build_dax_llguidance_grammar("", item=item, mode=llguidance, allow_thinking=True)
+        if llguidance and llguidance != "off"
+        else None
+    )
     total_ms = 0.0
     total_comp_tokens = 0
     rounds = 0
@@ -228,6 +238,7 @@ def _eval_one_live_item(
             temperature=temperature,
             api_key=api_key,
             retries=retries,
+            grammar=item_grammar,
         )
         total_ms += ms
         total_comp_tokens += comp_tokens
@@ -328,6 +339,7 @@ def run_live(
     retries: int = 2,
     checkpoint_path: Path | None = None,
     resume: bool = False,
+    llguidance: str = "off",
 ) -> dict[str, Any]:
     """Evaluate a live OpenAI-compatible model endpoint with optional concurrency, retries, and resume."""
     done_by_id: dict[str, dict[str, Any]] = {}
@@ -371,6 +383,7 @@ def run_live(
                 self_repair=self_repair,
                 retries=retries,
                 external_syntax_fn=external_syntax_fn,
+                llguidance=llguidance,
             )
             done_by_id[item["id"]] = rec
             _save_checkpoint()
@@ -388,6 +401,7 @@ def run_live(
                     self_repair=self_repair,
                     retries=retries,
                     external_syntax_fn=external_syntax_fn,
+                    llguidance=llguidance,
                 ): item["id"]
                 for item in pending
             }
@@ -419,6 +433,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--concurrency", type=int, default=1, help="Concurrent HTTP requests for --mode live")
     ap.add_argument("--retries", type=int, default=2, help="Retries on transient HTTP 429/5xx or network errors")
     ap.add_argument("--resume", action="store_true", help="Resume from an existing --out checkpoint file")
+    ap.add_argument(
+        "--llguidance",
+        choices=["off", "json", "dax_schema"],
+        default="off",
+        help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
+    )
     ap.add_argument(
         "--syntax-checker-cmd",
         default=os.environ.get("DAX_PARSER_CMD") or None,
@@ -475,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
             retries=args.retries,
             checkpoint_path=args.out,
             resume=args.resume,
+            llguidance=args.llguidance,
         )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

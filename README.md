@@ -84,7 +84,10 @@ python3 -m dax_eval.runner --mode live --base-url http://127.0.0.1:8080 --model 
 python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name "My DAX Model" ... --write-leaderboard
 
 # 6. Run AlphaDAX live execution-clustered search or the autonomous DAX Studio REPL agent on Fabric
-dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --out alphadax.json
+#    Add --llguidance dax_schema (or json) on llama.cpp servers built with -DLLAMA_LLGUIDANCE=ON
+#    to leave <think>...</think> free-form while blocking hallucinated DAX functions, fake columns,
+#    and reserved VAR names at the logit layer (with forced-token jumping on compact JSON).
+dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance dax_schema --out alphadax.json
 dax-agent --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-trajectories 3 --max-steps 6 --out repl.json
 ```
 
