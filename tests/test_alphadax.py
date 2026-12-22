@@ -253,3 +253,32 @@ def test_bracket_dot_trap_and_correlated_earlier_antipattern() -> None:
         "ADDCOLUMNS(G, \"@Days\", COUNTROWS(FILTER(__custDay, 'Sales'[CustomerKey] = EARLIER('Sales'[CustomerKey]))))"
     )
     assert ap["correlated_earlier_filter"] == 1
+
+
+def test_orderby_table_arg_and_udf_arity_preflight_zero_fp_on_hard_v2() -> None:
+    import json
+    from pathlib import Path
+    from dax_eval.checker import check_dax_compile_traps, check_udf_arities
+
+    # Catch VAR Sorted = ORDERBY(TableVar, [Col], ASC) while allowing window ORDERBY([Col], ASC)
+    bad_q = "EVALUATE VAR Sorted = ORDERBY(WithSortKeys, [RegionSort], ASC) RETURN Sorted"
+    assert any("orderby_table_arg" in t for t in check_dax_compile_traps(bad_q))
+    good_q = "EVALUATE WINDOW(1, ABS, 3, ABS, SUMMARIZE('Sales', 'Store'[Region]), ORDERBY('Store'[Region], ASC))"
+    assert not any("orderby_table_arg" in t for t in check_dax_compile_traps(good_q))
+
+    # Catch UDF arity mismatch from baseline_functions and inline DEFINE FUNCTION
+    base_fns = {"FxConvert": "(amount : DOUBLE VAL, ccy : STRING VAL) => amount * 1.5"}
+    assert any("udf_arity_mismatch(FxConvert)" in t for t in check_udf_arities("FxConvert(100, \"USD\", DATE(2025,1,1))", baseline_functions=base_fns))
+    assert not check_udf_arities("FxConvert(100, \"USD\")", baseline_functions=base_fns)
+    inline_bad = "DEFINE FUNCTION AddTwo = (a : NUMERIC, b : NUMERIC) => a + b EVALUATE ROW(\"x\", AddTwo(1))"
+    assert any("udf_arity_mismatch(AddTwo)" in t for t in check_udf_arities(inline_bad))
+
+    # Verify zero false positives across all 18 Hard v2 gold benchmarks (including 6 UDFs + inline DEFINE FUNCTIONs)
+    v2 = json.loads(Path("benchmarks/hard/dax_bench_hard_v2.json").read_text(encoding="utf-8"))
+    for it in v2["items"]:
+        bfns = it.get("baseline_functions") or {}
+        gfns = it.get("gold_functions") or {}
+        if it.get("gold_dax"):
+            assert check_udf_arities(it["gold_dax"], baseline_functions=bfns, candidate_functions=gfns) == [], it["id"]
+        for mn, mv in (it.get("gold_measures") or {}).items():
+            assert check_udf_arities(mv, baseline_functions=bfns, candidate_functions=gfns) == [], f"{it['id']}:{mn}"

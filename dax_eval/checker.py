@@ -354,6 +354,82 @@ def check_dax_compile_traps(expr: str) -> list[str]:
             "write 'Table'[Column] instead."
         )
 
+    orderby_order_tokens = {"ASC", "DESC", "0", "1", "TRUE", "FALSE"}
+    if re.search(r"\bVAR\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*ORDERBY\s*\(", cleaned, re.IGNORECASE):
+        traps.append(
+            "orderby_table_arg: ORDERBY() is a window-function clause (not a table-returning function) and cannot be assigned to a VAR; "
+            "use 'EVALUATE <table> ORDER BY [col] ASC' for query sorting."
+        )
+    else:
+        for args in _iter_call_args(cleaned, "ORDERBY"):
+            if len(args) >= 2:
+                a0, a1 = args[0].strip(), args[1].strip().upper()
+                if a1 and a1 not in orderby_order_tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a0):
+                    traps.append(
+                        f"orderby_table_arg: ORDERBY() does not accept a table variable ('{a0}') as argument 1; "
+                        "use 'EVALUATE <table> ORDER BY [col] ASC' for query sorting."
+                    )
+                    break
+
+    return traps
+
+
+_UDF_DECL_RE = re.compile(
+    r"\bFUNCTION\s+([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\(([^)]*)\)\s*=>",
+    re.IGNORECASE,
+)
+
+
+def _count_udf_params(param_str: str) -> int:
+    s = param_str.strip()
+    if not s:
+        return 0
+    return len([p for p in s.split(",") if p.strip()])
+
+
+def check_udf_arities(
+    expr: str,
+    baseline_functions: dict[str, str] | None = None,
+    candidate_functions: dict[str, str] | None = None,
+) -> list[str]:
+    """Verify every call to a known model or inline DAX UDF matches its declared parameter count."""
+    if not expr or not expr.strip():
+        return []
+    arities: dict[str, tuple[str, int]] = {}
+
+    def _register(name: str, body: str) -> None:
+        cleaned_b = strip_dax_comments_and_strings(body or "")
+        m = _UDF_DECL_RE.search(cleaned_b)
+        if m:
+            arities[m.group(1).lower()] = (m.group(1), _count_udf_params(m.group(2)))
+            return
+        m2 = re.match(r"^\s*\(([^)]*)\)\s*=>", cleaned_b)
+        if m2 and name:
+            arities[name.strip().lower()] = (name.strip(), _count_udf_params(m2.group(1)))
+
+    for fn, fb in (baseline_functions or {}).items():
+        _register(str(fn), str(fb))
+    for fn, fb in (candidate_functions or {}).items():
+        _register(str(fn), str(fb))
+
+    cleaned = strip_dax_comments_and_strings(expr)
+    for m in _UDF_DECL_RE.finditer(cleaned):
+        arities[m.group(1).lower()] = (m.group(1), _count_udf_params(m.group(2)))
+
+    if not arities:
+        return []
+
+    # Mask FUNCTION Name = (...) headers so declarations are never mistaken for function calls
+    masked = _UDF_DECL_RE.sub(lambda m: " " * len(m.group(0)), cleaned)
+    traps: list[str] = []
+    for _, (orig_name, expected) in sorted(arities.items()):
+        for args in _iter_call_args(masked, orig_name):
+            got = 0 if (len(args) == 1 and not args[0].strip()) else len(args)
+            if got != expected:
+                traps.append(
+                    f"udf_arity_mismatch({orig_name}): function '{orig_name}' expects {expected} argument(s), got {got}."
+                )
+                break
     return traps
 
 

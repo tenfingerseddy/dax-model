@@ -994,7 +994,8 @@ def run_alphadax_live(
                         ]
                     else:
                         issues = _syntax_only_repair_issues(
-                            action, dax, measures, external_syntax_fn, functions=functions
+                            action, dax, measures, external_syntax_fn, functions=functions,
+                            baseline_functions=item.get("baseline_functions"),
                         )
                     if not issues:
                         # Count anti-patterns
@@ -1206,7 +1207,10 @@ def run_alphadax_debate_live(
                 elif act == "parse_error":
                     issues = ["Return ONE valid JSON object with action, dax/measures/functions, and why."]
                 else:
-                    issues = _syntax_only_repair_issues(act, dax, meas, external_syntax_fn, functions=fns)
+                    issues = _syntax_only_repair_issues(
+                        act, dax, meas, external_syntax_fn, functions=fns,
+                        baseline_functions=item.get("baseline_functions"),
+                    )
                     if not issues:
                         ap_cnt = 0
                         if dax:

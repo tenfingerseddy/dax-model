@@ -37,6 +37,7 @@ from dax_eval.checker import (
     TIME_INTEL_KEEPFILTERS_RE,
     check_dax_compile_traps,
     check_dax_safety,
+    check_udf_arities,
     count_antipatterns,
     extract_candidate,
     strip_dax_comments_and_strings,
@@ -479,6 +480,7 @@ def _syntax_only_repair_issues(
     measures: dict[str, str] | None,
     external_syntax_fn: ExternalSyntaxFn | None,
     functions: dict[str, str] | None = None,
+    baseline_functions: dict[str, str] | None = None,
 ) -> list[str]:
     """SPEC Section 7: repair turns may show ONLY Gate 1 syntax/parser diagnostics, never engine results."""
     issues: list[str] = []
@@ -492,6 +494,8 @@ def _syntax_only_repair_issues(
             if not ok:
                 issues.extend(f"{mname} syntax: {e}" for e in errs)
             for trap in check_dax_compile_traps(mexpr):
+                issues.append(f"{mname} compile-preflight: {trap}")
+            for trap in check_udf_arities(mexpr, baseline_functions=baseline_functions, candidate_functions=functions):
                 issues.append(f"{mname} compile-preflight: {trap}")
             if external_syntax_fn is not None and mexpr.strip():
                 p_ok, p_diags = external_syntax_fn(mexpr)
@@ -534,6 +538,8 @@ def _syntax_only_repair_issues(
             issues.extend(f"query syntax: {e}" for e in errs)
         for trap in check_dax_compile_traps(dax):
             issues.append(f"query compile-preflight: {trap}")
+        for trap in check_udf_arities(dax, baseline_functions=baseline_functions, candidate_functions=functions):
+            issues.append(f"query compile-preflight: {trap}")
         if external_syntax_fn is not None:
             p_ok, p_diags = external_syntax_fn(dax)
             if not p_ok:
@@ -545,6 +551,8 @@ def _syntax_only_repair_issues(
     if not ok:
         issues.extend(f"syntax: {e}" for e in errs)
     for trap in check_dax_compile_traps(candidate):
+        issues.append(f"compile-preflight: {trap}")
+    for trap in check_udf_arities(candidate, baseline_functions=baseline_functions, candidate_functions=functions):
         issues.append(f"compile-preflight: {trap}")
     if external_syntax_fn is not None and candidate.strip():
         p_ok, p_diags = external_syntax_fn(candidate)
@@ -1122,7 +1130,8 @@ def run_hard_live(
                 issues = ["Return one valid JSON object with action, dax/measures/functions, and why."]
             else:
                 issues = _syntax_only_repair_issues(
-                    action, dax, measures, external_syntax_fn, functions=functions
+                    action, dax, measures, external_syntax_fn, functions=functions,
+                    baseline_functions=item.get("baseline_functions"),
                 )
                 if not issues and repair_engine_errors and run_engine and workspace_id and dataset_id:
                     issues = _engine_compile_repair_issues(
