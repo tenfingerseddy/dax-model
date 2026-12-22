@@ -399,3 +399,58 @@ def test_udf_guide_and_blind_diff_judge() -> None:
     assert parse_diff_judge_choice('<think>B is wrong</think>{"choice": "A", "why": "sum matches"}') == "A"
     assert parse_diff_judge_choice('{"choice":"b","why":"ok"}') == "B"
     assert parse_diff_judge_choice("no decision") is None
+
+
+def test_stepwise_author_query_composition_and_live_flow(monkeypatch) -> None:
+    import json
+    import dax_eval.alphadax as A
+
+    q_item = {"id": "V2-Q-TEST", "prompt": "Write a DAX query with DEFINE FUNCTION and return a result table by Region."}
+    m_item = {"id": "V1-M-TEST", "prompt": "Write a DAX measure for total sales.", "measure_name": "Total Sales"}
+    assert A.is_query_prompt(q_item)
+    assert not A.is_query_prompt(m_item)
+
+    def_blk = "DEFINE\n  FUNCTION DoubleIt = (x : NUMERIC VAL) => x * 2"
+    ev_blk = 'EVALUATE ROW("v", DoubleIt(5))'
+    stitched = A.compose_stepwise_dax_query(def_blk, ev_blk)
+    assert stitched.startswith("DEFINE\n") and "EVALUATE ROW" in stitched
+    # Already-complete DEFINE...EVALUATE passes through without duplicate DEFINE
+    assert A.compose_stepwise_dax_query(def_blk, stitched).count("DEFINE") == 1
+    assert A.parse_stepwise_define('<think>ok</think>{"define": "DEFINE\\n  FUNCTION F = (x) => x", "why": "plan"}').startswith("DEFINE")
+
+    # Mocked 2-stage live flow: Stage 1 compiles DEFINE helpers -> Stage 2 emits EVALUATE -> stitched & graded!
+    exec_queries: list[str] = []
+    graded: list[tuple[str, str | None]] = []
+
+    def fake_exec(w, d, q, access_token=None):
+        exec_queries.append(q)
+        return [{"[v]": 10.0}], 1.0
+
+    def fake_grade(it, act, dax, **kw):
+        graded.append((act, dax))
+        return {"id": it["id"], "passed": True, "family": "q", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"}
+
+    script = iter([
+        json.dumps({"define": def_blk, "why": "stage1 helper"}),
+        json.dumps({"action": "author_query", "dax": ev_blk, "why": "stage2 evaluate"}),
+    ])
+    monkeypatch.setattr(A, "execute_dax", fake_exec)
+    monkeypatch.setattr(A, "grade_hard_item", fake_grade)
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+    monkeypatch.setattr(A, "_chat_completion_with_usage", lambda **kw: (next(script), 1.0, 10))
+
+    A.run_alphadax_live(
+        [q_item],
+        schema_text="### Date\n- FiscalYear\n",
+        base_url="x",
+        model="m",
+        workspace_id="w",
+        dataset_id="d",
+        n_samples=1,
+        repair_turns=0,
+        prune_context=False,
+        stepwise_query=True,
+    )
+    assert any('EVALUATE ROW("__ok", 1)' in q for q in exec_queries)
+    assert graded[-1][0] == "author_query"
+    assert "FUNCTION DoubleIt" in (graded[-1][1] or "") and "EVALUATE ROW" in (graded[-1][1] or "")

@@ -54,11 +54,109 @@ _PERF_PROMPT_RE = re.compile(
     r"\b(?:optimi[sz]\w*|speed\s+up|faster|slow\w*|performance|times?\s+out|timeout|vertipaq|formula\s+engine|storage\s+engine|callback)\b",
     re.IGNORECASE,
 )
+_QUERY_PROMPT_RE = re.compile(
+    r"\b(?:author_query|dax\s+query|evaluate\b|define\s+function|result\s+table|return\s+a\s+table|output\s+columns?)\b",
+    re.IGNORECASE,
+)
 
 
 def is_perf_prompt(prompt: str | None) -> bool:
     """Detect performance-rewrite prompts where matching unmodified baseline numbers is desired."""
     return bool(_PERF_PROMPT_RE.search(str(prompt or "")))
+
+
+def is_query_prompt(item: dict[str, Any]) -> bool:
+    """Strictly blind detector for multi-block DAX query tasks suited for 2-stage stepwise authoring."""
+    if item.get("baseline_dax") or item.get("baseline_measures") or item.get("measure_name"):
+        return False
+    return bool(_QUERY_PROMPT_RE.search(str(item.get("prompt") or "")))
+
+
+def compose_stepwise_dax_query(define_block: str | None, evaluate_block: str | None) -> str:
+    """Stitch a compiled DEFINE helper block and an EVALUATE query body into one valid DAX query."""
+    eval_s = (evaluate_block or "").strip()
+    def_s = (define_block or "").strip()
+    if not def_s:
+        return eval_s
+    if re.match(r"^\s*DEFINE\b", eval_s, re.IGNORECASE):
+        return eval_s
+    # Strip trailing EVALUATE probe if a model included one inside Stage 1
+    m_ev = re.search(r"(?im)^\s*EVALUATE\b", def_s)
+    if m_ev:
+        def_s = def_s[: m_ev.start()].strip()
+    if not def_s:
+        return eval_s
+    if not re.match(r"^\s*DEFINE\b", def_s, re.IGNORECASE):
+        def_s = "DEFINE\n" + def_s
+    if not eval_s:
+        return def_s
+    if not re.match(r"^\s*EVALUATE\b", eval_s, re.IGNORECASE):
+        eval_s = "EVALUATE\n" + eval_s
+    return f"{def_s}\n{eval_s}"
+
+
+def build_stepwise_query_stage1_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    *,
+    prune_context: bool = True,
+    udf_guide: bool = False,
+) -> list[dict[str, str]]:
+    """Stage 1 of stepwise author_query: author ONLY the DEFINE FUNCTION / DEFINE MEASURE helper block."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+    stage1_note = (
+        "\n\n---\n"
+        "## Stepwise Query Construction (Stage 1 of 2: DEFINE Helpers Only)\n"
+        "Break this long query into two verified steps. In Stage 1, write ONLY the `DEFINE` block "
+        "(any `FUNCTION ... = (...) => ...` and helper `MEASURE 'Table'[__Name] = ...` declarations needed). "
+        "Do NOT write the final `EVALUATE` table yet (it will be verified in Stage 2). "
+        'Reply with ONE JSON object only: {"define": "DEFINE\\n...", "why": "short plan"} '
+        '(or {"define": "", "why": "no helpers needed"} if no DEFINE helpers are needed).'
+    )
+    return [dict(base[0]), {"role": "user", "content": base[1]["content"] + stage1_note}]
+
+
+def build_stepwise_query_stage2_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    compiled_define: str,
+    *,
+    prune_context: bool = True,
+    udf_guide: bool = False,
+) -> list[dict[str, str]]:
+    """Stage 2 of stepwise author_query: assemble the EVALUATE query using the live-verified DEFINE block."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+    stage2_note = (
+        "\n\n---\n"
+        "## Stepwise Query Construction (Stage 2 of 2: Final EVALUATE Query)\n"
+        "Your Stage-1 `DEFINE` helper block ALREADY COMPILED CLEANLY on the live Tabular Engine:\n"
+        f"```dax\n{compiled_define.strip()}\n```\n"
+        "Now write ONLY the final complete `author_query` JSON object (`action: \"author_query\"`), "
+        "reusing these exact compiled helpers in your `EVALUATE ... ORDER BY ...` query "
+        "(you may put just `EVALUATE ...` or the full `DEFINE ... EVALUATE ...` inside `dax`). "
+        "Reply with ONE valid JSON object only."
+    )
+    return [dict(base[0]), {"role": "user", "content": base[1]["content"] + stage2_note}]
+
+
+def parse_stepwise_define(raw_text: str) -> str:
+    """Extract the Stage-1 DEFINE helper block from model JSON output."""
+    text = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+    decoder = json.JSONDecoder(strict=False)
+    idx = 0
+    while idx < len(text):
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict) and ("define" in obj or "dax" in obj):
+                val = str(obj.get("define") or obj.get("dax") or "").strip()
+                return val
+            idx = max(end, brace + 1)
+        except json.JSONDecodeError:
+            idx = brace + 1
+    return ""
 
 # Diverse reasoning framings to decorrelate errors across N candidates (zero benchmark hints)
 DIVERSE_HINTS: tuple[str, ...] = (
@@ -994,6 +1092,7 @@ def run_alphadax_live(
     llguidance: str = "off",
     udf_guide: bool = False,
     diff_judge: bool = False,
+    stepwise_query: bool = False,
 ) -> dict[str, Any]:
     """Run AlphaDAX (N diverse candidates + live compile repair + optional live Studio self-inspect + MBR-Exec)."""
     schema_dims = infer_generic_probe_dims(schema_text)
@@ -1089,14 +1188,58 @@ def run_alphadax_live(
                     baseline_sig = bsig
 
         base_msgs = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+        candidates: list[dict[str, Any]] = []
+        tot_ms = 0.0
+        tot_toks = 0
+
+        # Optional Stage-1 DEFINE helper pre-compilation for long author_query tasks (zero leakage)
+        verified_define_block: str = ""
+        if stepwise_query and is_query_prompt(item):
+            s1_msgs = build_stepwise_query_stage1_messages(
+                item, schema_text, prune_context=prune_context, udf_guide=udf_guide
+            )
+            try:
+                for s1_try in range(2):
+                    s1_raw, s1_ms, s1_toks = _chat_completion_with_usage(
+                        base_url=base_url,
+                        model=model,
+                        messages=s1_msgs,
+                        max_tokens=max(2048, max_tokens // 2),
+                        temperature=0.2,
+                        seed=seed + 551 + s1_try,
+                        api_key=api_key,
+                    )
+                    tot_ms += s1_ms
+                    tot_toks += s1_toks
+                    cand_def = parse_stepwise_define(s1_raw)
+                    if not cand_def:
+                        break
+                    probe_def = compose_stepwise_dax_query(cand_def, 'EVALUATE ROW("__ok", 1)')
+                    try:
+                        execute_dax(workspace_id, dataset_id, probe_def, access_token=access_token)
+                        verified_define_block = cand_def
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        if s1_try == 0:
+                            err_txt = _extract_fabric_error_text(str(exc))
+                            s1_msgs = list(s1_msgs) + [
+                                {"role": "assistant", "content": s1_raw},
+                                {
+                                    "role": "user",
+                                    "content": f"Your Stage-1 DEFINE block failed to compile: {err_txt}\nFix ONLY the DEFINE helpers and return JSON {{\"define\": \"DEFINE\\n...\", \"why\": \"...\"}}.",
+                                },
+                            ]
+            except Exception:  # noqa: BLE001
+                verified_define_block = ""
+        if verified_define_block:
+            base_msgs = build_stepwise_query_stage2_messages(
+                item, schema_text, verified_define_block, prune_context=prune_context, udf_guide=udf_guide
+            )
         item_grammar = (
             build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
             if llguidance and llguidance != "off"
             else None
         )
-        candidates: list[dict[str, Any]] = []
-        tot_ms = 0.0
-        tot_toks = 0
 
         for k in range(max(1, n_samples)):
             hint = DIVERSE_HINTS[k % len(DIVERSE_HINTS)]
@@ -1129,6 +1272,8 @@ def run_alphadax_live(
                 tot_ms += ms
                 tot_toks += toks
                 action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
+                if verified_define_block and action == "author_query" and dax:
+                    dax = compose_stepwise_dax_query(verified_define_block, dax)
                 compiled = False
                 sig = None
                 eng_ms = 0.0
@@ -1556,6 +1701,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run a blind single-slice differential verifier whenever top-2 compiled execution clusters disagree",
     )
+    ap.add_argument(
+        "--stepwise-query",
+        action="store_true",
+        help="Use 2-stage stepwise construction (compile-verified DEFINE helpers -> EVALUATE body) on long author_query tasks",
+    )
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
@@ -1635,6 +1785,7 @@ def main(argv: list[str] | None = None) -> int:
                 llguidance=args.llguidance,
                 udf_guide=args.udf_guide,
                 diff_judge=args.diff_judge,
+                stepwise_query=args.stepwise_query,
             )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

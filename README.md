@@ -87,9 +87,10 @@ python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name 
 #    Add --llguidance dax_schema (or json) on llama.cpp servers built with -DLLAMA_LLGUIDANCE=ON
 #    to leave <think>...</think> free-form while blocking hallucinated DAX functions, fake columns,
 #    and reserved VAR names at the logit layer (with forced-token jumping on compact JSON).
-#    Add --udf-guide for the 1-page public 2026 DAX UDF syntax card and --diff-judge for blind
-#    single-slice differential verification whenever top execution clusters disagree.
-dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance dax_schema --udf-guide --diff-judge --out alphadax.json
+#    Add --udf-guide for the 1-page public 2026 DAX UDF syntax card, --diff-judge for blind
+#    single-slice differential verification whenever top execution clusters disagree, and
+#    --stepwise-query to compile-verify DEFINE helpers before writing long EVALUATE queries.
+dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance dax_schema --udf-guide --diff-judge --stepwise-query --out alphadax.json
 dax-agent --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-trajectories 3 --max-steps 6 --out repl.json
 ```
 
