@@ -170,3 +170,75 @@ def test_chat_completion_wires_grammar_not_response_format() -> None:
     assert isinstance(payload, dict)
     assert payload.get("grammar") == g
     assert "response_format" not in payload
+
+
+def test_split_turn_llguidance_mode_and_kv_reuse_flow() -> None:
+    """Verify split_dax_schema / split_json compiles answer-only grammar and runs 2-stage KV-cached completion."""
+    from dax_eval.grammar import compile_request_grammar, parse_llguidance_mode
+
+    assert parse_llguidance_mode("split_dax_schema") == ("dax_schema", True)
+    assert parse_llguidance_mode("split_json") == ("json", True)
+    assert parse_llguidance_mode("dax_schema") == ("dax_schema", False)
+
+    single_g, split_g = compile_request_grammar(
+        "Table Sales: 'Sales'[Quantity]",
+        item={"id": "T1", "prompt": "Sum qty", "measure_name": "Qty"},
+        mode="split_dax_schema",
+    )
+    assert single_g is None
+    assert split_g is not None
+    assert "think_body" not in split_g
+    assert "%llguidance {}" in split_g
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def _fake_urlopen(req: object, timeout: float = 0.0) -> _FakeResp:
+        url = str(getattr(req, "full_url", ""))
+        payload = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+        calls.append((url, payload))
+        if url.endswith("/apply-template"):
+            return _FakeResp(json.dumps({"prompt": "<|im_start|>assistant\n<think>\n"}).encode("utf-8"))
+        if "grammar" not in payload:
+            # Stage 1: unconstrained thinking (hits natural stop or budget without closing tag)
+            return _FakeResp(json.dumps({"content": "Compute sum of Quantity.", "timings": {"predicted_n": 12}}).encode("utf-8"))
+        # Stage 2: strict LLGuidance answer continuation
+        return _FakeResp(
+            json.dumps(
+                {
+                    "content": '{"action":"author","dax":"SUM(\'Sales\'[Quantity])","why":"ok"}',
+                    "timings": {"predicted_n": 19},
+                }
+            ).encode("utf-8")
+        )
+
+    with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        content, _, toks = _chat_completion_with_usage(
+            base_url="http://127.0.0.1:8080",
+            model="qwen4",
+            messages=[{"role": "user", "content": "Sum qty"}],
+            max_tokens=2048,
+            temperature=0.6,
+            top_p=0.95,
+            presence_penalty=0.2,
+            split_turn_grammar=split_g,
+        )
+
+    assert len(calls) == 3
+    assert calls[0][0].endswith("/apply-template")
+    assert calls[1][0].endswith("/completion")
+    assert "grammar" not in calls[1][1]
+    assert calls[1][1]["cache_prompt"] is True
+    assert "</think>" in calls[1][1]["stop"]  # type: ignore[operator]
+    assert calls[2][0].endswith("/completion")
+    assert calls[2][1]["grammar"] == split_g
+    assert calls[2][1]["cache_prompt"] is True
+    assert str(calls[2][1]["prompt"]).endswith("</think>\n")
+    assert toks == 31
+    assert "<think>" in content and "</think>" in content and '"action":"author"' in content

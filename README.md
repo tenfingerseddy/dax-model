@@ -89,8 +89,9 @@ python3 -m dax_eval.leaderboard submit lora.json --id my-dax-model --model-name 
 #    and reserved VAR names at the logit layer (with forced-token jumping on compact JSON).
 #    Add --udf-guide for the 1-page public 2026 DAX UDF syntax card, --diff-judge for blind
 #    single-slice differential verification whenever top execution clusters disagree, and
-#    --stepwise-query to compile-verify DEFINE helpers before writing long EVALUATE queries.
-dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance dax_schema --udf-guide --diff-judge --stepwise-query --out alphadax.json
+#    Use --llguidance split_dax_schema (recommended for Qwen4-35B where </think> is a special control token)
+#    or dax_schema for models with plain-text </think>, plus --udf-guide, --diff-judge, and --stepwise-query.
+dax-alphadax --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-samples 4 --llguidance split_dax_schema --udf-guide --diff-judge --stepwise-query --out alphadax.json
 dax-agent --workspace-id "$WS" --dataset-id "$DS" --base-url http://127.0.0.1:8080 --model local --n-trajectories 3 --max-steps 6 --out repl.json
 
 # 6. Plan or validate a compact Qwen4-35B DAX-PLE Shard-2 lookup table (143-285 MB Q8_0 vs 11.52 GB stock)

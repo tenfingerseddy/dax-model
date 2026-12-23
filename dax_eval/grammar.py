@@ -565,3 +565,34 @@ def build_dax_llguidance_grammar(
     grammar_lines.append(r'JSON_STR: /(?:[^"\\\n\r]|\\["\\\/bfnrt]|\\u[0-9a-fA-F]{4})*/')
     grammar_lines.extend(think_lines)
     return "\n".join(grammar_lines) + "\n"
+
+
+LLGUIDANCE_MODES: tuple[str, ...] = ("off", "json", "dax_schema", "split_json", "split_dax_schema")
+
+
+def parse_llguidance_mode(mode: str | None) -> tuple[str, bool]:
+    """Split a CLI `--llguidance` mode into `(base_mode, is_split_turn)`.
+
+    `split_json` and `split_dax_schema` run unconstrained native thinking first and apply
+    LLGuidance strictly after `</think>` with KV-cache reuse — required for models such as
+    Qwen4-35B-A3B where `</think>` is a special control token masked out by regex lexemes.
+    """
+    m = (mode or "off").strip().lower()
+    if m.startswith("split_"):
+        return m[len("split_") :], True
+    return m, False
+
+
+def compile_request_grammar(
+    schema_text: str,
+    *,
+    item: dict[str, Any] | None = None,
+    mode: str | None = "off",
+) -> tuple[str | None, str | None]:
+    """Return `(single_turn_grammar, split_turn_grammar)` for a CLI `--llguidance` mode."""
+    base_mode, is_split = parse_llguidance_mode(mode)
+    if not base_mode or base_mode == "off":
+        return None, None
+    if is_split:
+        return None, build_dax_llguidance_grammar(schema_text, item=item, mode=base_mode, allow_thinking=False)
+    return build_dax_llguidance_grammar(schema_text, item=item, mode=base_mode, allow_thinking=True), None

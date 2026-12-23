@@ -44,7 +44,7 @@ from dax_eval.checker import (
     strip_measure_header,
 )
 from dax_eval.context_pruner import prune_model_context
-from dax_eval.grammar import build_dax_llguidance_grammar
+from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
     make_command_syntax_checker,
@@ -1106,11 +1106,7 @@ def run_hard_live(
 
     def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
         messages = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
-        item_grammar = (
-            build_dax_llguidance_grammar(schema_text, item=item, mode=llguidance, allow_thinking=True)
-            if llguidance and llguidance != "off"
-            else None
-        )
+        item_grammar, split_grammar = compile_request_grammar(schema_text, item=item, mode=llguidance)
         total_ms = 0.0
         total_tokens = 0
         rounds = 0
@@ -1130,6 +1126,7 @@ def run_hard_live(
                 api_key=api_key,
                 retries=retries,
                 grammar=item_grammar,
+                split_turn_grammar=split_grammar,
             )
             total_ms += ms
             total_tokens += comp_tokens
@@ -1387,9 +1384,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--llguidance",
-        choices=["off", "json", "dax_schema"],
+        choices=list(LLGUIDANCE_MODES),
         default="off",
-        help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
+        help="Optional LLGuidance grammar decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); use split_dax_schema/split_json for Qwen4 special </think> tokens",
     )
     ap.add_argument(
         "--udf-guide",

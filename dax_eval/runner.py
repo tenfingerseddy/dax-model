@@ -24,7 +24,7 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
-from dax_eval.grammar import build_dax_llguidance_grammar
+from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
     make_command_syntax_checker,
@@ -34,6 +34,138 @@ from dax_eval.prompts import build_messages
 
 DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
 TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+
+
+def _post_json_with_retries(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str],
+    timeout_s: float,
+    retries: int,
+    retry_base_s: float,
+) -> dict[str, Any]:
+    data = json.dumps(payload).encode("utf-8")
+    last_exc: Exception | None = None
+    for attempt in range(max(0, retries) + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in TRANSIENT_HTTP_CODES or attempt >= retries:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt >= retries:
+                raise
+        time.sleep(retry_base_s * (2**attempt))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _split_turn_llguidance_completion(
+    base_url: str,
+    messages: list[dict[str, str]],
+    answer_grammar: str,
+    *,
+    max_tokens: int,
+    temperature: float,
+    api_key: str | None = None,
+    timeout_s: float = 180.0,
+    retries: int = 2,
+    retry_base_s: float = 0.5,
+    top_p: float | None = None,
+    presence_penalty: float | None = None,
+    seed: int = 42,
+) -> tuple[str, float, int]:
+    """2-Stage Split-Turn LLGuidance completion for reasoning models with special `</think>` tokens.
+
+    Stage 1 runs native unconstrained thinking via `/apply-template` + `/completion`
+    (`stop=["</think>", "<|im_end|>"]`, `cache_prompt=True`). Stage 2 continues strictly after
+    `</think>` with the answer-only LLGuidance grammar (`allow_thinking=False`) and 100% KV reuse.
+    """
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    root = base_url.rstrip("/")
+    t0 = time.perf_counter()
+
+    tmpl = _post_json_with_retries(
+        f"{root}/apply-template",
+        {
+            "messages": messages,
+            "add_generation_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": True},
+        },
+        headers=headers,
+        timeout_s=min(60.0, timeout_s),
+        retries=retries,
+        retry_base_s=retry_base_s,
+    )
+    prompt_str = str(tmpl.get("prompt") or "")
+
+    max_answer = min(1024, max(256, max_tokens // 3)) if max_tokens > 1024 else max(256, max_tokens)
+    max_think = max(256, max_tokens - max_answer) if max_tokens > 512 else max(256, max_tokens)
+
+    s1_payload: dict[str, Any] = {
+        "prompt": prompt_str,
+        "n_predict": max_think,
+        "temperature": temperature,
+        "seed": seed,
+        "stop": ["</think>", "<|im_end|>"],
+        "cache_prompt": True,
+    }
+    if top_p is not None:
+        s1_payload["top_p"] = top_p
+    if presence_penalty is not None:
+        s1_payload["presence_penalty"] = presence_penalty
+
+    s1 = _post_json_with_retries(
+        f"{root}/completion",
+        s1_payload,
+        headers=headers,
+        timeout_s=timeout_s,
+        retries=retries,
+        retry_base_s=retry_base_s,
+    )
+    think_raw = str(s1.get("content") or "")
+    s1_tim = s1.get("timings") or {}
+    think_toks = int(s1_tim.get("predicted_n") or s1.get("tokens_predicted") or 0)
+
+    stage2_prompt = (
+        prompt_str + think_raw + "\n"
+        if think_raw.endswith("</think>")
+        else prompt_str + think_raw + "</think>\n"
+    )
+    s2_payload: dict[str, Any] = {
+        "prompt": stage2_prompt,
+        "n_predict": max_answer,
+        "temperature": min(0.2, max(0.0, temperature)),
+        "seed": seed,
+        "grammar": answer_grammar,
+        "stop": ["<|im_end|>"],
+        "cache_prompt": True,
+    }
+    if top_p is not None:
+        s2_payload["top_p"] = top_p
+
+    s2 = _post_json_with_retries(
+        f"{root}/completion",
+        s2_payload,
+        headers=headers,
+        timeout_s=timeout_s,
+        retries=retries,
+        retry_base_s=retry_base_s,
+    )
+    ans_raw = str(s2.get("content") or "").strip()
+    s2_tim = s2.get("timings") or {}
+    ans_toks = int(s2_tim.get("predicted_n") or s2.get("tokens_predicted") or 0)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    think_clean = think_raw.replace("<think>", "").replace("</think>", "").strip()
+    combined = f"<think>\n{think_clean}\n</think>\n{ans_raw}" if think_clean else ans_raw
+    return combined, elapsed_ms, think_toks + ans_toks
 
 
 def _chat_completion_with_usage(
@@ -50,11 +182,29 @@ def _chat_completion_with_usage(
     presence_penalty: float | None = None,
     seed: int = 42,
     grammar: str | None = None,
+    split_turn_grammar: str | None = None,
 ) -> tuple[str, float, int]:
     """Send one OpenAI-compatible /v1/chat/completions request with transient retries.
 
+    When `split_turn_grammar` is set, uses llama.cpp's `/apply-template` + 2-stage `/completion`
+    split-turn flow so special `</think>` tokens are never masked by LLGuidance regex lexemes.
     Returns (content, elapsed_ms, completion_tokens).
     """
+    if split_turn_grammar:
+        return _split_turn_llguidance_completion(
+            base_url=base_url,
+            messages=messages,
+            answer_grammar=split_turn_grammar,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            api_key=api_key,
+            timeout_s=timeout_s,
+            retries=retries,
+            retry_base_s=retry_base_s,
+            top_p=top_p,
+            presence_penalty=presence_penalty,
+            seed=seed,
+        )
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -218,11 +368,7 @@ def _eval_one_live_item(
     llguidance: str = "off",
 ) -> dict[str, Any]:
     messages = build_messages(item)
-    item_grammar = (
-        build_dax_llguidance_grammar("", item=item, mode=llguidance, allow_thinking=True)
-        if llguidance and llguidance != "off"
-        else None
-    )
+    item_grammar, split_grammar = compile_request_grammar("", item=item, mode=llguidance)
     total_ms = 0.0
     total_comp_tokens = 0
     rounds = 0
@@ -239,6 +385,7 @@ def _eval_one_live_item(
             api_key=api_key,
             retries=retries,
             grammar=item_grammar,
+            split_turn_grammar=split_grammar,
         )
         total_ms += ms
         total_comp_tokens += comp_tokens
@@ -435,9 +582,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resume", action="store_true", help="Resume from an existing --out checkpoint file")
     ap.add_argument(
         "--llguidance",
-        choices=["off", "json", "dax_schema"],
+        choices=list(LLGUIDANCE_MODES),
         default="off",
-        help="Optional LLGuidance grammar-constrained decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); leaves <think> unconstrained",
+        help="Optional LLGuidance grammar decoding for llama.cpp (-DLLAMA_LLGUIDANCE=ON); use split_dax_schema/split_json for Qwen4 special </think> tokens",
     )
     ap.add_argument(
         "--syntax-checker-cmd",
