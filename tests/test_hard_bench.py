@@ -947,3 +947,23 @@ def test_compile_traps_zero_false_positives_across_all_142_gold_benchmarks() -> 
                 assert check_dax_compile_traps(it["gold_dax"]) == [], f"False positive on {it['id']}: {check_dax_compile_traps(it['gold_dax'])}"
             for mn, mv in (it.get("gold_measures") or {}).items():
                 assert check_dax_compile_traps(mv) == [], f"False positive on {it['id']} {mn}: {check_dax_compile_traps(mv)}"
+
+
+def test_prune_schema_markdown_preserves_100pct_hard_v2_gold_recall() -> None:
+    from dax_eval.context_pruner import MEASURE_REF_RE
+    from dax_eval.hard_runner import build_hard_messages
+
+    hard_dir = DEFAULT_HARD_SUITE.parent
+    schema_v2 = (hard_dir / "canonical_schema_v2.md").read_text(encoding="utf-8")
+    suite_v2 = json.loads((hard_dir / "dax_bench_hard_v2.json").read_text(encoding="utf-8"))["items"]
+    catalog_all = set(MEASURE_REF_RE.findall(schema_v2[schema_v2.find("## Enterprise 100-Measure Catalog") :]))
+
+    for it in suite_v2:
+        full_u = build_hard_messages(it, schema_v2, prune_context=False)[1]["content"]
+        pruned_u = build_hard_messages(it, schema_v2, prune_context=True)[1]["content"]
+        assert len(pruned_u) < len(full_u), f"Expected schema catalog pruning on {it['id']}"
+        for sec in ("## Tables and Columns", "## Relationships", "## Calculation Groups", "## Model-Level DAX User-Defined Functions"):
+            assert sec in pruned_u
+        gold_txt = str(it.get("gold_dax") or "") + "\n" + "\n".join(str(v) for v in (it.get("gold_measures") or {}).values())
+        for ref in sorted(set(MEASURE_REF_RE.findall(gold_txt)) & catalog_all):
+            assert f"[{ref}]" in pruned_u, f"Pruned away gold measure [{ref}] on {it['id']}"

@@ -43,7 +43,7 @@ from dax_eval.checker import (
     strip_dax_comments_and_strings,
     strip_measure_header,
 )
-from dax_eval.context_pruner import prune_model_context
+from dax_eval.context_pruner import prune_model_context, prune_schema_markdown
 from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar
 from dax_eval.parser_bridge import (
     ExternalSyntaxFn,
@@ -233,19 +233,32 @@ def build_hard_messages(
     udf_guide: bool = False,
 ) -> list[dict[str, str]]:
     """Build strict blind messages for one DAX-Bench Hard task (shared action contract)."""
+    bm = item.get("baseline_measures")
+    bf = item.get("baseline_functions")
+    if prune_context and isinstance(bm, dict) and len(bm) >= 20:
+        bm, bf = prune_model_context(item["prompt"], bm, bf if isinstance(bf, dict) else None)
+
+    eff_schema = schema_text.strip()
+    if prune_context:
+        keep_m: set[str] = set()
+        if item.get("measure_name"):
+            keep_m.add(str(item["measure_name"]))
+        if isinstance(bm, dict):
+            keep_m.update(bm.keys())
+        elif isinstance(bm, list):
+            for entry in bm:
+                if isinstance(entry, dict) and entry.get("name"):
+                    keep_m.add(str(entry["name"]))
+        eff_schema = prune_schema_markdown(eff_schema, str(item.get("prompt") or ""), keep_measures=keep_m)
+
     parts = [
         "Canonical semantic model schema:",
-        schema_text.strip(),
+        eff_schema,
         "",
         f"Task ID: {item['id']}",
     ]
     if item.get("measure_name"):
         parts.append(f"Target measure: {item['measure_name']}")
-
-    bm = item.get("baseline_measures")
-    bf = item.get("baseline_functions")
-    if prune_context and isinstance(bm, dict) and len(bm) >= 20:
-        bm, bf = prune_model_context(item["prompt"], bm, bf if isinstance(bf, dict) else None)
 
     if bf:
         parts.append("Existing model DAX UDFs (functions.tmdl):")

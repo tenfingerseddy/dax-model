@@ -146,3 +146,71 @@ def prune_model_context(
     pruned_m = {k: v for k, v in baseline_measures.items() if k in keep_measures}
     pruned_f = {k: v for k, v in fns.items() if k in keep_fns}
     return pruned_m, pruned_f
+
+
+_CATALOG_HDR_RE = re.compile(
+    r"(?m)^##\s*(?:Enterprise\s+\d+-Measure\s+Catalog|Existing\s+Measures)[^\n]*\n"
+)
+
+
+def prune_schema_markdown(
+    schema_text: str,
+    prompt: str,
+    *,
+    keep_measures: set[str] | None = None,
+    min_catalog_measures: int = 25,
+) -> str:
+    """Compact oversized measure-catalog sections in canonical schema markdown.
+
+    Preserves all Tables, Columns, Relationships, Calculation Groups, and Model-Level DAX UDFs
+    intact while replacing 50-100 measure catalog dumps with only the measures relevant to the
+    task prompt, baseline subgraph, and Layer-1 core primitives.
+    """
+    m_hdr = _CATALOG_HDR_RE.search(schema_text)
+    if not m_hdr:
+        return schema_text
+
+    rest = schema_text[m_hdr.end() :]
+    m_next = re.search(r"(?m)^##\s+", rest)
+    sec_end = m_hdr.end() + (m_next.start() if m_next else len(rest))
+    catalog_body = schema_text[m_hdr.end() : sec_end]
+
+    all_measures = [m.strip() for m in MEASURE_REF_RE.findall(catalog_body) if m.strip()]
+    unique_ordered = list(dict.fromkeys(all_measures))
+    if len(unique_ordered) < min_catalog_measures:
+        return schema_text
+
+    prompt_lower = (prompt or "").lower()
+    prompt_toks = _tokens(prompt or "")
+    extra_keep = {k.strip().lower() for k in (keep_measures or set()) if str(k).strip()}
+
+    # Always keep Layer 1 core primitives (first line containing Layer 1) so foundational
+    # measures like [Net Sales], [Gross Margin], [Order Count] are always visible.
+    layer1_measures: set[str] = set()
+    for line in catalog_body.splitlines():
+        if re.search(r"\bLayer\s*1\b", line, re.IGNORECASE):
+            layer1_measures.update(m.strip().lower() for m in MEASURE_REF_RE.findall(line))
+            break
+
+    kept: list[str] = []
+    for mname in unique_ordered:
+        ml = mname.lower()
+        if (
+            ml in extra_keep
+            or ml in layer1_measures
+            or f"[{ml}]" in prompt_lower
+            or ml in prompt_lower
+            or len(prompt_toks & _tokens(mname)) >= 2
+        ):
+            kept.append(mname)
+
+    if len(kept) >= len(unique_ordered) - 5:
+        return schema_text
+
+    compact = (
+        f"Catalog pruned to {len(kept)} of {len(unique_ordered)} relevant measures: "
+        + ", ".join(f"`[{m}]`" for m in kept)
+        + ".\n"
+    )
+    tail = "\n" + schema_text[sec_end:].lstrip("\n") if sec_end < len(schema_text) else ""
+    return schema_text[: m_hdr.end()] + "\n" + compact + tail
