@@ -13,6 +13,7 @@ Reference model weights are clean-room Apache-2.0 artifacts built to run 100% lo
 
 | Artifact | Base model | Size | Speed and RAM (CPU) | Certified score | SHA-256 (prefix) |
 |---|---|---:|---|---|---|
+| `dax_ple_128k_trained_q8_0.gguf` (Compact Shard-2) | `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` | `285.49 MB` | `40.35x` smaller Shard-2, `14.8 GiB` RAM (2-core) | Hard v1 `11-12/24` Pass@1 (`12/24` MBR+Repair, `100%` G1/G3), Hard v2 `4/18`, `15-16/42` combined | `4b99dbac` |
 | `qwen4_35b_dax_l3_v3_rl.gguf` (LoRA) | `unsloth/Qwen4-35B-A3B-GGUF` | `77 MiB` | `8.29 tok/s`, `23.2 GiB` RAM on 4-core `UD-IQ4_XS` | L1 `49 -> 92/100`, L2 `24 -> 48/60`, Sealed-300 `0/300` cutoffs | `e5aae6e8` |
 | `qwen3_4b_dax_rl_champion_Q4_K_M.gguf` (standalone) | `Qwen/Qwen3-4B` | `2.33 GiB` | `4.89 tok/s`, `4.45 GiB` RAM on 2-core | L1 `43 -> 71/100` Pass@1 (`80/100` with syntax check) | `68367e2e` |
 

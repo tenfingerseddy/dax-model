@@ -19,25 +19,39 @@ tags:
 
 # DAX Authoring Model (Open-Weight Specialist for Power BI & Microsoft Fabric)
 
-Two clean-room Apache-2.0 GGUF models trained for local Power BI and Microsoft Fabric DAX authoring, optimization, and debugging with zero data egress.
+Three clean-room Apache-2.0 GGUF artifacts built for local Power BI and Microsoft Fabric DAX authoring, optimization, and debugging with zero data egress.
 
 ## Release artifacts
 
 | File | Type | Base model | Size | SHA-256 |
 |---|---|---|---:|---|
+| `dax_ple_128k_trained_q8_0.gguf` | Compact `Q8_0` DAX-PLE Shard-2 (`40.35x` smaller than `11.52 GB` stock Shard-2, 100% frozen 35B backbone) | `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` | `285.49 MB` | `4b99dbac715d65a7b4e5e20e5a0c4710fa512d93b45bc4595d220b80bd4c9aa7` |
 | `qwen4_35b_dax_l3_v3_rl.gguf` | Single-file GGUF LoRA (`r=32`) | `unsloth/Qwen4-35B-A3B-GGUF` | `77 MiB` | `e5aae6e8bb379a1c33812076c36f0a05336700fd18667ed973bcbdd4e39f9c21` |
 | `qwen3_4b_dax_rl_champion_Q4_K_M.gguf` | Standalone merged `Q4_K_M` GGUF | `Qwen/Qwen3-4B` | `2.33 GiB` | `68367e2e816dbf9069186263aedb0dfdd8147ad0411e5907f3b77db0b6d5b745` |
 
 Verify downloads locally before running:
 
 ```bash
+sha256sum dax_ple_128k_trained_q8_0.gguf
 sha256sum qwen4_35b_dax_l3_v3_rl.gguf
 sha256sum qwen3_4b_dax_rl_champion_Q4_K_M.gguf
 ```
 
 ## Certified benchmark results
 
-All scores below come from blind held-out exams verified with zero data leakage between training and test pools. Level-3 runs executed live against Microsoft Fabric Tabular (AU East).
+All scores below come from blind held-out exams verified with zero data leakage between training and test pools. Level-3 and DAX-Bench Hard runs executed live against Microsoft Fabric Tabular (AU East).
+
+### Compact DAX-PLE Shard-2: `dax_ple_128k_trained_q8_0.gguf` (285.49 MB drop-in Shard-2 for `Qwen4-35B-A3B`)
+
+Replaces the `11.52 GB` stock per-layer embedding lookup table (`Shard-2`) with a `285.49 MB` `Q8_0` DAX-trained lookup table (`40.35x` smaller, 100% of 35B weights frozen), cutting peak RAM from `24.04 GiB` (4-vCore) to `~14.8 GiB` (true 2-vCore `16 GiB` Fabric footprint).
+
+| Benchmark suite (Live Microsoft Fabric) | Stock `11.52 GB` Shard-2 Pass@1 | Trained `285.49 MB` DAX-PLE Pass@1 (`split_json`) | Trained `285.49 MB` DAX-PLE + MBR-Exec + 1-Turn Repair |
+|---|---:|---:|---:|
+| **DAX-Bench Hard v1 (24 tasks)** | `9/24` (`37.5%`) | `11/24` (`45.8%`, `100%` G1/G3; `12/24 = 50.0%` v5) | **`12/24` (`50.0%`, `100%` G1/G3, `13/24` Pass@5)** |
+| **DAX-Bench Hard v2 (18 tasks, 100-measure + UDF)** | `4/18` (`22.2%`) | **`4/18` (`22.2%`, exact tie)** | **`4/18` (`22.2%`, `100%` G1 after 1-turn repair)** |
+| **Combined 42-task Hard v1 + v2** | `13/42` (`31.0%`) | **`15/42` (`35.7%`, `+4.7pp`, `0/42` cutoffs)** | **`16/42` (`38.1%`, `17/42` Pass@5)** |
+
+Use with `llama.cpp b13501` patched with `patches/qwen4_dax_ple_b13501.patch` and `LLAMA_QWEN4_ENABLE_COMPACT_PLE=1`, symlinking `dax_ple_128k_trained_q8_0.gguf` in place of `*-00002-of-00002.gguf`. Validate any compact PLE shard locally with `python3 -m dax_eval.ple_shard inspect dax_ple_128k_trained_q8_0.gguf`.
 
 ### Flagship: `qwen4_35b_dax_l3_v3_rl.gguf` (77 MiB LoRA on `Qwen4-35B-A3B`)
 

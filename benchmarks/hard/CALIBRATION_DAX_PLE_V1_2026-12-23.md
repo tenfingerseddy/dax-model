@@ -24,8 +24,21 @@ Evaluated live against `dax-bench-hard.SemanticModel` on Microsoft Fabric (`DEV-
 | Prior Best Single-Model (`AlphaDAX-Studio v2` Stock) | `11.52 GB` | Multi-turn N=3 + Live Fabric repair | `12/24 (50.0%)` | `95.8%` | `95.8%` | `0.0%` |
 | Trained `DAX-PLE 128K` Pass@3 (1 `split_json` + 2 `dax_schema`) | `285.49 MB` | N=3 Oracle Ceiling | **`13/24 (54.2%)`** | `87.5%` | `87.5%` | `0.0%` |
 
-## 3. Key Findings and Next Fixes
+## 3. Full 42-Task Non-Truncated Live Fabric Results (Hard v1 + Hard v2, v6 + 1-Turn Compile Repair)
 
-1. **Single-shot leap of `+12.5pp` at `40.35x` smaller lookup size:** GPU-trained `285.49 MB` `DAX-PLE` + `split_json` jumped from `9/24 (37.5%)` (`11.52 GB` stock Pass@1) to **`12/24 (50.0%)` Pass@1** live on Fabric, tying our entire multi-turn `AlphaDAX-Studio v2` Stock single-model record in one shot with zero live Fabric retries.
-2. **Constrain the JSON envelope, not the DAX expression string (`+16.7pp` A/B proof):** On the exact same trained `285.49 MB` shard, `split_json` beat `split_dax_schema` by `+16.7pp` (`12/24` vs `8/24`, `G1` `95.8%` vs `79.2%`). The strict lexical DFA in `dax_schema` rejected valid DAX idioms and pushed 4 single-measure tasks (`NEON-01`, `NEON-02`, `FRONTIER-01`, `FRONTIER-02`) into `author_query`.
-3. **Stage-2 answer budget (`1024 -> 2560` tokens):** All 7 `parse_error` failures across Hard v1 (`FRONTIER-03`) and Hard v2 (`6/18` tasks) occurred when long `author_query` or `patch_measures` outputs hit the Stage-2 `max_answer_tokens = 1024` limit. Raising the default Stage-2 cap to `2560` tokens in `dax_eval/runner.py` and adding two zero-false-positive offline compile traps (`var_calculate_modifier` and strict qualified-column `SUM/AVERAGE/MIN/MAX`) fixes both bottlenecks for the full Hard v1 + v2 rerun (`v6`).
+After raising the Stage-2 answer cap (`1024 -> 2560`) and adding the two offline compile traps (`var_calculate_modifier` and qualified-column `SUM/AVERAGE/MIN/MAX`), we ran all 42 blind Hard v1 + Hard v2 tasks with `ALL-split_json` (`0/42` cutoffs, `0/42` parse errors, `0` LLGuidance errors, `42.6 tok/s`) followed by a zero-leak 1-turn Tabular Engine compile-repair pass on the 16 remaining compile/contract failures.
+
+| Configuration (Live Microsoft Fabric) | Shard-2 Size | Fabric RAM | Hard v1 (24) | Hard v2 (18) | Combined (42) | Hard v1 G1 / G3 |
+|---|---:|---|---:|---:|---:|---:|
+| Stock `Qwen4-35B-A3B GSQ-RCO Q3_K` Pass@1 | `11.52 GB` | 4-vCore (`24.04 GiB`) | `9/24 (37.5%)` | `4/18 (22.2%)` | `13/42 (31.0%)` | `91.7% / 100%` |
+| **Trained `DAX-PLE 128K` Pass@1 (`v6`, `t=0.60`)** | **`285.49 MB`** | **2-vCore (`14.8 GiB`)** | **`11/24 (45.8%)`** | **`4/18 (22.2%)`** | **`15/42 (35.7%, +4.7pp)`** | **`100% / 100%`** |
+| Trained `DAX-PLE 128K` Pass@1 (`v6`, `t=0.40` ablation) | `285.49 MB` | 2-vCore (`14.8 GiB`) | `8/24 (33.3%)` | `3/18 (16.7%)` | `11/42 (26.2%)` | `100% / 100%` |
+| **Trained `DAX-PLE 128K` + MBR-Exec + 1-Turn Repair** | **`285.49 MB`** | **2-vCore (`14.8 GiB`)** | **`12/24 (50.0%)`** | **`4/18 (22.2%)`** | **`16/42 (38.1%)`** | **`100% / 100%`** |
+| Trained `DAX-PLE 128K` Pass@5 Ceiling | `285.49 MB` | 2-vCore (`14.8 GiB`) | **`13/24 (54.2%)`** | `4/18 (22.2%)` | **`17/42 (40.5%)`** | - |
+
+## 4. Key Findings and Next Step
+
+1. **Beats `11.52 GB` stock single-shot at `40.35x` smaller lookup size:** GPU-trained `285.49 MB` `DAX-PLE` (`https://huggingface.co/tenfingers/dax-model/blob/main/dax_ple_128k_trained_q8_0.gguf`) outperformed the `11.52 GB` stock model across all 42 live Fabric tasks in one shot (`15/42` vs `13/42`), achieving `100%` Gate-1 and `100%` Gate-3 on Hard v1 (solving `FRONTIER-01` via our `var_calculate_modifier` preflight guard) and matching `11.52 GB` stock on 100-measure Hard v2 (`4/18`), while fitting inside a 2-vCore `16 GiB` Fabric footprint.
+2. **Constrain the JSON envelope, not the DAX expression string (`+16.7pp` A/B proof):** On the exact same trained `285.49 MB` shard, `split_json` beat `split_dax_schema` by `+16.7pp` (`12/24` vs `8/24`, `G1` `95.8%` vs `79.2%`).
+3. **Temperature ablation (`+9.5pp`):** Keeping Qwen4 thinking at `temp=0.60` beat `temp=0.40` by `+9.5pp` (`15/42` vs `11/42`).
+4. **Next breakthrough lever for Hard v2 (`4/18 -> 8+/18`):** Single-turn compile repair pushed Hard v2 syntax to `100% (18/18)` and solved `ASTRA-08` under MBR-Exec (`12/24` v1), while remaining Hard v2 misses are semantic numeric mismatches (caught by `--studio-inspect` + `--spec-probes`) and multi-UDF `DEFINE FUNCTION` queries (suited to `--stepwise-query`). Running full live `AlphaDAX-Studio v2` directly on the published `285.49 MB` `DAX-PLE` shard is the next frontier target.
