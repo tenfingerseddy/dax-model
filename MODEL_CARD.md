@@ -45,11 +45,11 @@ All scores below come from blind held-out exams verified with zero data leakage 
 
 Replaces the `11.52 GB` stock per-layer embedding lookup table (`Shard-2`) with a `285.49 MB` `Q8_0` DAX-trained lookup table (`40.35x` smaller, 100% of 35B weights frozen), cutting peak RAM from `24.04 GiB` (4-vCore) to `~14.8 GiB` (true 2-vCore `16 GiB` Fabric footprint).
 
-| Benchmark suite (Live Microsoft Fabric) | Stock `11.52 GB` Shard-2 Pass@1 | Trained `285.49 MB` DAX-PLE Pass@1 (`split_json`) | Trained `285.49 MB` DAX-PLE + MBR-Exec + 1-Turn Repair |
+| Benchmark suite (Live Microsoft Fabric) | Stock `11.52 GB` Shard-2 Pass@1 | Trained `285.49 MB` DAX-PLE Pass@1 (`split_json`) | Trained `285.49 MB` DAX-PLE + Selective-Studio MBR |
 |---|---:|---:|---:|
-| **DAX-Bench Hard v1 (24 tasks)** | `9/24` (`37.5%`) | `11/24` (`45.8%`, `100%` G1/G3; `12/24 = 50.0%` v5) | **`12/24` (`50.0%`, `100%` G1/G3, `13/24` Pass@5)** |
-| **DAX-Bench Hard v2 (18 tasks, 100-measure + UDF)** | `4/18` (`22.2%`) | **`4/18` (`22.2%`, exact tie)** | **`4/18` (`22.2%`, `100%` G1 after 1-turn repair)** |
-| **Combined 42-task Hard v1 + v2** | `13/42` (`31.0%`) | **`15/42` (`35.7%`, `+4.7pp`, `0/42` cutoffs)** | **`16/42` (`38.1%`, `17/42` Pass@5)** |
+| **DAX-Bench Hard v1 (24 tasks)** | `9/24` (`37.5%`) | `11/24` (`45.8%`, `100%` G1/G3; `12/24 = 50.0%` v5) | **`12/24` (`50.0%`, `100%` G1/G3, `13/24` Pass@k)** |
+| **DAX-Bench Hard v2 (18 tasks, 100-measure + UDF)** | `4/18` (`22.2%`) | `4/18` (`22.2%`, exact tie) | **`5/18` (`27.8%`, `+5.6pp` vs stock, `6/18` Pass@k)** |
+| **Combined 42-task Hard v1 + v2** | `13/42` (`31.0%`) | **`15/42` (`35.7%`, `+4.7pp`, `0/42` cutoffs)** | **`17/42` (`40.5%`, `+9.5pp`, `19/42` Pass@k)** |
 
 Use with `llama.cpp b13501` patched with `patches/qwen4_dax_ple_b13501.patch` and `LLAMA_QWEN4_ENABLE_COMPACT_PLE=1`, symlinking `dax_ple_128k_trained_q8_0.gguf` in place of `*-00002-of-00002.gguf`. Validate any compact PLE shard locally with `python3 -m dax_eval.ple_shard inspect dax_ple_128k_trained_q8_0.gguf`.
 

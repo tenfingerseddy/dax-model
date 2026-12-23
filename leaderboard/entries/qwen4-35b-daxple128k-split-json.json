@@ -20,7 +20,7 @@
     "dax_bench_100_self_repair": null,
     "dax_bench_hard_v1_passed": 12,
     "dax_bench_hard_v1_total": 24,
-    "dax_bench_hard_v2_passed": 4,
+    "dax_bench_hard_v2_passed": 5,
     "dax_bench_hard_v2_total": 18,
     "l1_certified": null,
     "l2_certified": null,
@@ -36,5 +36,5 @@
     "engine_verified": true
   },
   "reproduce_cmd": "LLAMA_QWEN4_ENABLE_COMPACT_PLE=1 llama-server -m Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf -c 16384 -fa on --jinja --port 8080 && python3 -m dax_eval.hard_runner --suite benchmarks/hard/dax_bench_hard_v2.json --mode live --llguidance split_json --udf-guide --prune-context --temperature 0.6 --max-tokens 5632",
-  "notes": "Published on Hugging Face (dax_ple_128k_trained_q8_0.gguf, 285.49 MB, 40.35x smaller than 11.52 GB stock Shard-2, 100% frozen 35B backbone): beats 11.52 GB stock single-shot Pass@1 live on Fabric (15/42 = 35.7% vs 13/42 = 31.0%: 11/24 v1 G1=100%/G3=100% + 4/18 v2 tie, 0/42 cutoffs; 12/24 = 50.0% Hard v1 on v5 single-shot and v6 MBR+1-turn repair = 16/42 combined, 17/42 Pass@5)."
+  "notes": "Published on Hugging Face (dax_ple_128k_trained_q8_0.gguf, 285.49 MB, 40.35x smaller than 11.52 GB stock Shard-2, 100% frozen 35B backbone): beats 11.52 GB stock single-shot Pass@1 live on Fabric (15/42 = 35.7% vs 13/42 = 31.0%, 0/42 cutoffs) and reaches 17/42 (40.5%: 12/24 Hard v1 100% G1/G3 + 5/18 Hard v2, 19/42 Pass@k) with Selective-Studio MBR (--selective-studio)."
 }

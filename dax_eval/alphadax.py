@@ -1098,6 +1098,7 @@ def run_alphadax_live(
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
     studio_inspect: bool = False,
+    selective_studio: bool = False,
     spec_probes: bool = False,
     candidates_out: Path | None = None,
     checkpoint_path: Path | None = None,
@@ -1365,7 +1366,7 @@ def run_alphadax_live(
                 if best_cand is None or (compiled and not issues) or (compiled and not best_cand.get("compiled")):
                     best_cand = cur_cand
 
-                if compiled and not issues and studio_inspect and not inspected and attempt < repair_turns:
+                if compiled and not issues and (studio_inspect or selective_studio) and not inspected and attempt < repair_turns:
                     inspected = True
                     anoms = detect_probe_anomalies(
                         sig,
@@ -1376,6 +1377,8 @@ def run_alphadax_live(
                         has_baseline=has_base,
                         baseline_sig=baseline_sig,
                     )
+                    if selective_studio and not (has_base or is_perf or anoms):
+                        break
                     bprev = format_probe_preview(baseline_sig) if baseline_sig else None
                     fb_inspect = build_studio_inspection_feedback(
                         action, sig, anoms, baseline_preview=bprev, has_baseline=has_base
@@ -1680,6 +1683,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-samples", type=int, default=4)
     ap.add_argument("--repair-turns", type=int, default=2)
     ap.add_argument("--studio-inspect", action="store_true", help="Show compiled candidates their live 5-slice output for self-verification")
+    ap.add_argument("--selective-studio", action="store_true", help="Run Studio inspection only when a baseline exists, task is perf optimization, or probe anomalies fire (prevents second-guessing clean measures)")
     ap.add_argument("--spec-probes", action="store_true", help="Author 1-2 blind spec-derived read-only EVALUATE probes per task to expose semantic edge-case bugs live")
     ap.add_argument("--save-candidates", type=Path, default=None, help="Save evaluated candidates JSON for downstream AlphaDAX-Debate")
     ap.add_argument("--cand-a", type=Path, default=None, help="Family A saved candidates JSON (for --mode debate)")
@@ -1785,6 +1789,7 @@ def main(argv: list[str] | None = None) -> int:
                 syntax_checker_cmd=syntax_label,
                 prune_context=not args.no_prune_context,
                 studio_inspect=args.studio_inspect,
+                selective_studio=args.selective_studio,
                 spec_probes=args.spec_probes,
                 candidates_out=args.save_candidates,
                 checkpoint_path=args.out,

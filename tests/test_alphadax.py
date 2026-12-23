@@ -479,3 +479,26 @@ def test_build_generic_probe_queries_accepts_v1_list_baseline_measures() -> None
     assert probes
     assert "MEASURE 'Sales'[Avg List Price]" in probes[0][1]
     assert "MEASURE 'Sales'[Avg Selling Price]" in probes[0][1]
+
+
+def test_selective_studio_skips_clean_non_baseline_measure(monkeypatch) -> None:
+    """--selective-studio must skip Studio rewrite on anomaly-free non-baseline measures but inspect baseline tasks."""
+    import json
+    import dax_eval.alphadax as A
+
+    clean_item = {"id": "T-CLEAN", "prompt": "Write total sales", "measure_name": "M1", "measure_table": "Sales"}
+    base_item = {"id": "T-BASE", "prompt": "Fix measure", "measure_name": "M2", "measure_table": "Sales", "baseline_dax": "SUM('Sales'[Qty])"}
+    good = "SUM('Sales'[Amount])"
+    seen: list[str] = []
+
+    monkeypatch.setattr(A, "execute_dax", lambda w, d, q, access_token=None: ([{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0))
+    monkeypatch.setattr(A, "grade_hard_item", lambda it, act, dax, **kw: {"id": it["id"], "passed": True, "family": "x", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"})
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+    monkeypatch.setattr(A, "_chat_completion_with_usage", lambda **kw: (seen.append(kw["messages"][-1]["content"]) or json.dumps({"action": "author", "dax": good, "why": "ok"}), 1.0, 1))
+
+    A.run_alphadax_live([clean_item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, selective_studio=True, prune_context=False)
+    assert not any("compiled cleanly" in s for s in seen)
+
+    seen.clear()
+    A.run_alphadax_live([base_item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, selective_studio=True, prune_context=False)
+    assert any("compiled cleanly" in s for s in seen)
