@@ -263,3 +263,20 @@ def test_compile_traps_var_calculate_modifier_and_unqualified_agg() -> None:
     # Valid qualified column & 2-arg scalar MAX must stay zero-FP
     assert check_dax_compile_traps("MAX('Date'[Date])") == []
     assert check_dax_compile_traps("MAX([NS], 0)") == []
+
+
+def test_compile_traps_natural_join_removefilters_table_and_query_action_hint() -> None:
+    """Catch 3-arg NATURALINNERJOIN, REMOVEFILTERS as table arg, and DEFINE/EVALUATE under action='author'."""
+    from dax_eval.checker import check_dax_compile_traps
+    from dax_eval.hard_runner import _syntax_only_repair_issues
+
+    traps_join = check_dax_compile_traps("NATURALINNERJOIN(_t1, _t2, _t3)")
+    assert any("invalid_arg_count_naturalinnerjoin" in t for t in traps_join), traps_join
+    assert check_dax_compile_traps("NATURALINNERJOIN(_t1, NATURALINNERJOIN(_t2, _t3))") == []
+
+    traps_rf = check_dax_compile_traps("COUNTROWS(FILTER(REMOVEFILTERS('Sales'), 'Sales'[Quantity] > 0))")
+    assert any("removefilters_as_table(FILTER)" in t for t in traps_rf), traps_rf
+    assert check_dax_compile_traps("CALCULATE([Net Sales], REMOVEFILTERS('Sales'))") == []
+
+    issues = _syntax_only_repair_issues("author", 'DEFINE VAR _x = 1 EVALUATE ROW("x", _x)', None, None)
+    assert any("author_query" in msg for msg in issues), issues

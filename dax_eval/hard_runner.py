@@ -550,6 +550,11 @@ def _syntax_only_repair_issues(
                 issues.extend(f"dax-parser: {d}" for d in p_diags)
         return issues
 
+    if action == "author" and re.search(r"^\s*(?:DEFINE|EVALUATE)\b", strip_dax_comments_and_strings(dax), re.IGNORECASE):
+        issues.append(
+            "contract: action='author' is strictly for a single measure expression (no DEFINE/EVALUATE); "
+            "switch to action='author_query' for full DEFINE/EVALUATE DAX queries."
+        )
     candidate = strip_measure_header(dax)
     ok, errs = check_dax_safety(candidate)
     if not ok:

@@ -388,6 +388,29 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                     )
                     break
 
+    for join_fn in ("NATURALINNERJOIN", "NATURALLEFTOUTERJOIN"):
+        for args in _iter_call_args(cleaned, join_fn):
+            non_empty = [a for a in args if a]
+            if non_empty and len(non_empty) != 2:
+                traps.append(
+                    f"invalid_arg_count_{join_fn.lower()}: {join_fn}() accepts exactly 2 table arguments (got {len(non_empty)}); "
+                    f"nest pairwise {join_fn}(t1, {join_fn}(t2, t3)) instead."
+                )
+
+    table_funcs_no_rf = (
+        "FILTER", "ADDCOLUMNS", "SELECTCOLUMNS", "SUMMARIZE", "SUMX", "AVERAGEX",
+        "MINX", "MAXX", "COUNTX", "COUNTAX", "COUNTROWS", "VALUES", "DISTINCT",
+        "TOPN", "NATURALINNERJOIN", "NATURALLEFTOUTERJOIN",
+    )
+    for tfn in table_funcs_no_rf:
+        for args in _iter_call_args(cleaned, tfn):
+            if args and re.match(r"^\s*REMOVEFILTERS\s*\(", args[0], re.IGNORECASE):
+                traps.append(
+                    f"removefilters_as_table({tfn}): REMOVEFILTERS() is a CALCULATE modifier and cannot be used as a table argument inside {tfn}(); "
+                    "use ALL(...) or ALLSELECTED(...) when a table expression is required."
+                )
+                break
+
     return traps
 
 
