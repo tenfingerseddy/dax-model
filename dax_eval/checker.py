@@ -242,7 +242,12 @@ TYPO_DAX_FUNCS: dict[str, str] = {
     "CURRENTROW": "VAR (capture current row value in a variable; CURRENTROW is not a DAX function)",
 }
 RESERVED_VAR_KEYWORDS_RE = re.compile(r"\bVAR\s+(CELL|CELLS|ROWS|EMPTY|JOIN)\s*=", re.IGNORECASE)
+VAR_CALCULATE_MODIFIER_RE = re.compile(
+    r"\bVAR\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(REMOVEFILTERS|USERELATIONSHIP|CROSSFILTER|KEEPFILTERS)\s*\(",
+    re.IGNORECASE,
+)
 BARE_COL_REF_RE = re.compile(r"^\s*(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_ ]*)?\s*\[[^\]]+\]\s*$")
+QUALIFIED_COL_REF_RE = re.compile(r"^\s*(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_ ]*)\s*\[[^\]]+\]\s*$")
 
 
 def check_dax_compile_traps(expr: str) -> list[str]:
@@ -301,10 +306,22 @@ def check_dax_compile_traps(expr: str) -> list[str]:
             f"prefix local variables with __ (e.g. __{kw})."
         )
 
+    for m in VAR_CALCULATE_MODIFIER_RE.finditer(cleaned):
+        mod_fn = m.group(1).upper()
+        traps.append(
+            f"var_calculate_modifier({mod_fn}): {mod_fn}() is a CALCULATE modifier, not a table/scalar expression, "
+            f"and cannot be stored in a VAR; pass {mod_fn}(...) directly inside CALCULATE/CALCULATETABLE."
+        )
+
     for agg_fn in ("SUM", "AVERAGE", "MIN", "MAX"):
         for args in _iter_call_args(cleaned, agg_fn):
             non_empty = [a for a in args if a]
             if not non_empty:
+                if args:
+                    traps.append(
+                        f"non_column_{agg_fn.lower()}: {agg_fn}() received a string/empty argument instead of a Table[Column] reference; "
+                        f"use {agg_fn}X(table, expr) instead."
+                    )
                 continue
             if agg_fn in ("MIN", "MAX") and len(non_empty) == 2:
                 continue  # Valid 2-argument scalar MIN(a, b) / MAX(a, b)
@@ -312,9 +329,9 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 traps.append(f"invalid_arg_count_{agg_fn.lower()}: {agg_fn}() received {len(non_empty)} arguments.")
                 continue
             arg0 = non_empty[0]
-            if not BARE_COL_REF_RE.match(arg0):
+            if not QUALIFIED_COL_REF_RE.match(arg0):
                 traps.append(
-                    f"non_column_{agg_fn.lower()}: {agg_fn}() only accepts a bare column reference; "
+                    f"non_column_{agg_fn.lower()}: {agg_fn}() only accepts a qualified Table[Column] reference (not a bare [Measure] or expression); "
                     f"use {agg_fn}X(table, expr) instead."
                 )
 

@@ -240,5 +240,26 @@ def test_split_turn_llguidance_mode_and_kv_reuse_flow() -> None:
     assert calls[2][1]["grammar"] == split_g
     assert calls[2][1]["cache_prompt"] is True
     assert str(calls[2][1]["prompt"]).endswith("</think>\n")
+    assert calls[2][1]["n_predict"] == 1024  # half of max_tokens=2048
     assert toks == 31
     assert "<think>" in content and "</think>" in content and '"action":"author"' in content
+
+
+def test_compile_traps_var_calculate_modifier_and_unqualified_agg() -> None:
+    """Catch VAR storing CALCULATE modifiers and MAX/SUM on bare measures or string literals."""
+    from dax_eval.checker import check_dax_compile_traps
+
+    traps_mod = check_dax_compile_traps(
+        "VAR _Base = REMOVEFILTERS('Date'[Year])\nRETURN CALCULATE([Net Sales], _Base)"
+    )
+    assert any("var_calculate_modifier(REMOVEFILTERS)" in t for t in traps_mod), traps_mod
+
+    traps_str = check_dax_compile_traps('CALCULATE(MAX("@R"), _t)')
+    assert any("non_column_max" in t for t in traps_str), traps_str
+
+    traps_meas = check_dax_compile_traps("CALCULATE(MAX([NS]), _t)")
+    assert any("non_column_max" in t for t in traps_meas), traps_meas
+
+    # Valid qualified column & 2-arg scalar MAX must stay zero-FP
+    assert check_dax_compile_traps("MAX('Date'[Date])") == []
+    assert check_dax_compile_traps("MAX([NS], 0)") == []

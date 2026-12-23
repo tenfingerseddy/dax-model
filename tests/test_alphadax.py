@@ -454,3 +454,28 @@ def test_stepwise_author_query_composition_and_live_flow(monkeypatch) -> None:
     assert any('EVALUATE ROW("__ok", 1)' in q for q in exec_queries)
     assert graded[-1][0] == "author_query"
     assert "FUNCTION DoubleIt" in (graded[-1][1] or "") and "EVALUATE ROW" in (graded[-1][1] or "")
+
+
+def test_build_generic_probe_queries_accepts_v1_list_baseline_measures() -> None:
+    """Hard v1 items like FABLE-03 store baseline_measures as list[{name, dax}]; probing must handle both formats."""
+    from dax_eval.alphadax import build_generic_probe_queries
+
+    item_v1 = {
+        "id": "FABLE-03",
+        "measure_table": "Sales",
+        "baseline_measures": [
+            {"name": "Avg List Price", "dax": "AVERAGE('Product'[ListPrice])"},
+            {"name": "Avg Selling Price", "dax": "DIVIDE([Net Sales], [Total Units])"},
+        ],
+    }
+    probes = build_generic_probe_queries(
+        item_v1,
+        action="patch_measures",
+        dax=None,
+        measures={"Avg Selling Price": "DIVIDE([Net Sales], SUM('Sales'[Quantity]))"},
+        functions=None,
+        schema_dims=[("Store", "Region")],
+    )
+    assert probes
+    assert "MEASURE 'Sales'[Avg List Price]" in probes[0][1]
+    assert "MEASURE 'Sales'[Avg Selling Price]" in probes[0][1]

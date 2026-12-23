@@ -106,7 +106,7 @@ def _split_turn_llguidance_completion(
     )
     prompt_str = str(tmpl.get("prompt") or "")
 
-    max_answer = min(1024, max(256, max_tokens // 3)) if max_tokens > 1024 else max(256, max_tokens)
+    max_answer = min(2560, max(512, max_tokens // 2)) if max_tokens > 1024 else max(256, max_tokens)
     max_think = max(256, max_tokens - max_answer) if max_tokens > 512 else max(256, max_tokens)
 
     s1_payload: dict[str, Any] = {

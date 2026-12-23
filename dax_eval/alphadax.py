@@ -297,6 +297,19 @@ def infer_generic_probe_dims(schema_text: str) -> list[tuple[str, str]]:
     return dims
 
 
+def _normalize_baseline_measures(raw: Any) -> dict[str, str]:
+    """Normalize baseline_measures from either dict[name, dax] (v2) or list[{name, dax}] (v1)."""
+    if isinstance(raw, dict):
+        return {_normalize_measure_key(k): strip_measure_header(str(v)) for k, v in raw.items() if str(v).strip()}
+    if isinstance(raw, list):
+        out: dict[str, str] = {}
+        for entry in raw:
+            if isinstance(entry, dict) and entry.get("name") and entry.get("dax"):
+                out[_normalize_measure_key(str(entry["name"]))] = strip_measure_header(str(entry["dax"]))
+        return out
+    return {}
+
+
 def build_generic_probe_queries(
     item: dict[str, Any],
     action: str,
@@ -310,7 +323,7 @@ def build_generic_probe_queries(
         return [("query", (dax or "").strip())] if (dax and dax.strip()) else []
 
     if action == "patch_measures":
-        merged = dict(item.get("baseline_measures") or {})
+        merged = _normalize_baseline_measures(item.get("baseline_measures"))
         for mn, mv in (measures or {}).items():
             merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
         merged_fns = dict(item.get("baseline_functions") or {})
@@ -450,7 +463,7 @@ def compile_spec_probe_queries(
     if not spec_probes or action in ("author_query", "keep_baseline", "abstain_missing_schema", "parse_error"):
         return []
     if action == "patch_measures":
-        merged = dict(item.get("baseline_measures") or {})
+        merged = _normalize_baseline_measures(item.get("baseline_measures"))
         for mn, mv in (measures or {}).items():
             merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
         merged_fns = dict(item.get("baseline_functions") or {})
