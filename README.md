@@ -4,6 +4,7 @@ A community-driven open DAX model resource: Apache-2.0 local models, a reproduci
 
 Reference model weights are clean-room Apache-2.0 artifacts built to run 100% locally with `llama.cpp` or Ollama and zero data egress. Model weights live on Hugging Face, not in this Git repository.
 
+- **[Microsoft Fabric Notebook (`notebooks/fabric_dax_specialist.ipynb`)](notebooks/fabric_dax_specialist.ipynb):** Ready-to-import 2-vCore (`16 GiB`) Microsoft Fabric Python Notebook that loads our `285.49 MB` `DAX-PLE` specialist straight from a Lakehouse with zero external API calls at inference time (verified live at `14.084 GiB` peak container RAM, `20.03s` cold start, `4.51 tok/s` median, live `sempy.fabric.evaluate_dax` execution, and live Tabular Engine compile-error repair).
 - **[LEADERBOARD.md](LEADERBOARD.md):** Open DAX model directory and scores grouped by size class (`<= 4B`, `4B-16B`, `16B+`, and API baselines).
 - **[DAX-Bench Hard (v1 + v2)](benchmarks/hard/SPEC.md):** Live Tabular / Microsoft Fabric engine-executed suites: **v2** (`18` tasks on a 50,000-row, 100-measure, 6-UDF, 3-Calculation-Group `compatibilityLevel: 1702` enterprise TMDL model covering multi-measure/UDF blast-radius debugging, 50K-row VertiPaq speed optimization, and full `DEFINE FUNCTION` + `EVALUATE` queries) plus **v1** (`24` single-measure adversarial tasks across `80` slices), calibrated blind across Astra 6.3, Fable 5.2, and Neon 4.
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** Benchmark any local or fine-tuned DAX model and submit it to the leaderboard in 3 steps.
