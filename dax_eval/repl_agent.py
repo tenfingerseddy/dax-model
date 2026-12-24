@@ -54,16 +54,16 @@ from dax_eval.runner import _chat_completion_with_usage
 REPL_SYSTEM_ADDON = (
     "\n\nYou have access to a LIVE Microsoft Fabric / Tabular Engine DAX Studio REPL on this exact semantic model!\n"
     "On each turn, reply with ONE valid JSON object (no markdown fences, no prose outside JSON):\n"
-    '1. To run a live read-only diagnostic or test query on the model:\n'
+    '1. To run a live read-only diagnostic or test query on the model (at most {max_tool_calls} tool calls):\n'
     '   {"tool": "run_dax", "query": "EVALUATE ..."}\n'
-    "   Use this to inspect actual table rows/orphans/edge cases, test the unmodified baseline measure, "
-    "or test your candidate `DEFINE MEASURE ... EVALUATE ...` on Grand Total, leaf rows, orphan rows, "
-    "and empty filter slices BEFORE submitting!\n"
+    "   Discipline:\n"
+    "   - Use compact EVALUATE ROW(...) or TOPN(5, ...) queries to isolate tricky edge cases (dates, orphan/blank rows, FX direction, calc group precedence, semi-additive last dates).\n"
+    "   - On 2026 DAX UDF tasks, test a minimal 1-row `DEFINE FUNCTION ... EVALUATE ROW(\"T\", MyFn(...))` BEFORE writing the full `EVALUATE` query.\n"
+    "   - On explicit performance/optimization tasks, preserve rewrite intent (`action: \"optimize\"` or `\"optimize_perf\"`, never drifting to `\"fix\"` or `\"keep_baseline\"`) and verify exact baseline parity before submitting.\n"
+    "   - On bug-fix tasks, check the unmodified baseline first; if baseline already satisfies every clause of the spec, submit `action: \"keep_baseline\"`.\n"
     "2. Once you have verified your solution on the live engine, reply with your final submission JSON:\n"
     '   {"action": "...", "dax": ..., "measures": ..., "functions": ..., "why": "..."}\n'
-    "You have up to {max_steps} turns total. Be disciplined: use 1-3 targeted live queries to verify tricky "
-    "semantics (BLANK vs 0, Grand Total vs row sum, orphan blank rows, inactive relationships, calc group precedence, "
-    "or confirming whether baseline is already right for keep_baseline), then submit your verified final JSON."
+    "You have up to {max_steps} turns total (including final submission)."
 )
 
 
@@ -72,17 +72,63 @@ def build_repl_messages(
     schema_text: str,
     *,
     max_steps: int = 6,
+    max_tool_calls: int = 5,
     prune_context: bool = True,
+    udf_guide: bool = True,
     extra_hint: str = "",
 ) -> list[dict[str, str]]:
     """Build initial system + user messages for an autonomous DAX Studio REPL trajectory."""
-    base = build_hard_messages(item, schema_text, prune_context=prune_context)
-    sys_msg = HARD_SYSTEM_PROMPT + REPL_SYSTEM_ADDON.replace("{max_steps}", str(max_steps))
+    base = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+    addon = REPL_SYSTEM_ADDON.replace("{max_steps}", str(max_steps)).replace(
+        "{max_tool_calls}", str(min(max_tool_calls, max(1, max_steps - 1)))
+    )
+    sys_msg = base[0]["content"] + addon
     usr_msg = base[1]["content"] + (f"\n{extra_hint}" if extra_hint else "")
     return [
         {"role": "system", "content": sys_msg},
         {"role": "user", "content": usr_msg},
     ]
+
+
+def build_counterexample_probe_messages(
+    item: dict[str, Any],
+    schema_text: str,
+    *,
+    prune_context: bool = True,
+    udf_guide: bool = True,
+) -> list[dict[str, str]]:
+    """Ask a challenger to derive ONE falsifiable live-Fabric counterexample query BEFORE seeing candidate DAX."""
+    base = build_hard_messages(item, schema_text, prune_context=prune_context, udf_guide=udf_guide)
+    sys_msg = (
+        "You are an adversarial Microsoft Fabric DAX verifier designing ONE falsifiable test query from a specification. "
+        "You have NOT seen any candidate solution yet. Derive a single compact read-only EVALUATE query "
+        "(using ROW(...) or TOPN(10, ...)) that exposes the single most dangerous semantic trap in the specification "
+        "(for example: semi-additive last eligible date per product, orphan blank rows, inactive relationship date role, "
+        "calculation group precedence, or Grand Total non-additivity). "
+        "Do NOT include DEFINE; candidate DEFINE MEASURE/FUNCTION blocks are prepended automatically. "
+        'Reply with ONE valid JSON object only: {"prediction": "short falsifiable rule", "evaluate": "EVALUATE ..."}.'
+    )
+    return [
+        {"role": "system", "content": sys_msg},
+        {"role": "user", "content": base[1]["content"] + "\n\nDerive ONE falsifiable counterexample EVALUATE query before seeing any candidate answer."},
+    ]
+
+
+def decide_counterexample_winner(
+    lead: dict[str, Any],
+    challenger: dict[str, Any],
+    *,
+    lead_passed_test: bool | None,
+    challenger_passed_test: bool | None,
+) -> tuple[dict[str, Any], str]:
+    """Path D evidence-gated selector: keep Lead unless a falsifiable test proves Lead failed and Challenger passed."""
+    if lead_passed_test is False and challenger_passed_test is True:
+        return challenger, "counterexample_switch_to_challenger"
+    if lead_passed_test is True and challenger_passed_test is False:
+        return lead, "counterexample_confirmed_lead"
+    if lead_passed_test is False and challenger_passed_test is False:
+        return lead, "counterexample_both_failed_keep_lead"
+    return lead, "counterexample_inconclusive_keep_lead"
 
 
 def parse_repl_turn(raw_text: str) -> tuple[str, dict[str, Any]]:
@@ -200,6 +246,7 @@ def run_repl_live(
     suite_name: str = "dax_bench_hard_v1",
     n_trajectories: int = 3,
     max_steps: int = 6,
+    max_tool_calls: int = 5,
     max_tokens: int = 6144,
     temperature: float = 0.6,
     top_p: float = 0.95,
@@ -210,10 +257,14 @@ def run_repl_live(
     external_syntax_fn: ExternalSyntaxFn | None = None,
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
+    udf_guide: bool = True,
+    save_candidates_path: Path | None = None,
+    skip_grading: bool = False,
 ) -> dict[str, Any]:
     """Run autonomous DAX Studio REPL trajectories + MBR-Exec selection against a live Fabric model."""
     schema_dims = infer_generic_probe_dims(schema_text)
     records: list[dict[str, Any]] = []
+    saved_trajectories: dict[str, Any] = {}
 
     for item in items:
         has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
@@ -245,14 +296,21 @@ def run_repl_live(
         for k in range(max(1, n_trajectories)):
             hint = DIVERSE_HINTS[k % len(DIVERSE_HINTS)]
             msgs = build_repl_messages(
-                item, schema_text, max_steps=max_steps, prune_context=prune_context, extra_hint=hint
+                item,
+                schema_text,
+                max_steps=max_steps,
+                max_tool_calls=max_tool_calls,
+                prune_context=prune_context,
+                udf_guide=udf_guide,
+                extra_hint=hint,
             )
             if baseline_preview:
                 msgs[1]["content"] += "\n\nLive generic execution preview of current baseline:\n" + baseline_preview
             best_cand: dict[str, Any] | None = None
+            tool_calls_used = 0
 
             for step in range(max(1, max_steps)):
-                is_last = step == max_steps - 1
+                is_last = (step == max_steps - 1) or (tool_calls_used >= max_tool_calls)
                 send_msgs = msgs[:2] + msgs[-8:] if len(msgs) > 10 else list(msgs)
                 if is_last:
                     send_msgs = list(send_msgs)
@@ -277,6 +335,7 @@ def run_repl_live(
 
                 if kind == "tool_call" and not is_last:
                     tot_tools += 1
+                    tool_calls_used += 1
                     obs = execute_repl_tool_query(
                         payload["query"], workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
                     )
@@ -341,6 +400,20 @@ def run_repl_live(
             cands.append(best_cand or {"action": "parse_error", "dax": None, "measures": None, "functions": None, "why": "empty", "compiled": False, "sig": None})
 
         winner = select_mbr_exec_winner(cands, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf)
+        saved_trajectories[item["id"]] = {
+            "winner": {k: v for k, v in winner.items() if k != "sig"},
+            "candidates": [{k: v for k, v in c.items() if k != "sig"} for c in cands],
+            "avg_tool_calls": round(tot_tools / max(1, n_trajectories), 2),
+            "model_latency_ms": round(tot_ms, 1),
+            "completion_tokens": tot_toks,
+        }
+        if save_candidates_path is not None:
+            save_candidates_path.parent.mkdir(parents=True, exist_ok=True)
+            save_candidates_path.write_text(json.dumps(saved_trajectories, indent=2) + "\n", encoding="utf-8")
+
+        if skip_grading:
+            continue
+
         res = grade_hard_item(
             item, winner["action"], winner.get("dax"),
             measures=winner.get("measures"), functions=winner.get("functions"),
@@ -353,6 +426,15 @@ def run_repl_live(
         res["model_latency_ms"] = round(tot_ms, 1)
         res["completion_tokens"] = tot_toks
         records.append(res)
+
+    if skip_grading:
+        return {
+            "mode": "alphadax_repl_blind_generate",
+            "suite": suite_name,
+            "model": f"{model} [AlphaDAX-REPL N={n_trajectories} T={max_steps}]",
+            "items_total": len(items),
+            "saved_candidates": str(save_candidates_path) if save_candidates_path else None,
+        }
 
     return summarize_hard_results(
         records,
@@ -378,12 +460,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--n-trajectories", type=int, default=3)
     ap.add_argument("--max-steps", type=int, default=6)
+    ap.add_argument("--max-tool-calls", type=int, default=5)
     ap.add_argument("--max-tokens", type=int, default=6144)
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--syntax-checker-cmd", default=os.environ.get("DAX_PARSER_CMD"))
     ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
     ap.add_argument("--no-prune-context", action="store_true")
+    ap.add_argument("--no-udf-guide", action="store_true")
+    ap.add_argument("--save-candidates", type=Path, default=None)
+    ap.add_argument("--no-grade", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
@@ -417,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
             suite_name=str(suite.get("suite") or args.suite.stem),
             n_trajectories=args.n_trajectories,
             max_steps=args.max_steps,
+            max_tool_calls=args.max_tool_calls,
             max_tokens=args.max_tokens,
             temperature=args.temperature,
             seed=args.seed,
@@ -425,6 +512,9 @@ def main(argv: list[str] | None = None) -> int:
             external_syntax_fn=ext_fn,
             syntax_checker_cmd=syntax_label,
             prune_context=not args.no_prune_context,
+            udf_guide=not args.no_udf_guide,
+            save_candidates_path=args.save_candidates,
+            skip_grading=args.no_grade,
         )
         if args.out:
             args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

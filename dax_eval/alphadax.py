@@ -323,13 +323,21 @@ def build_generic_probe_queries(
         return [("query", (dax or "").strip())] if (dax and dax.strip()) else []
 
     if action == "patch_measures":
-        merged = _normalize_baseline_measures(item.get("baseline_measures"))
+        baseline_norm = _normalize_baseline_measures(item.get("baseline_measures"))
+        merged = dict(baseline_norm)
         for mn, mv in (measures or {}).items():
             merged[_normalize_measure_key(mn)] = strip_measure_header(mv)
         merged_fns = dict(item.get("baseline_functions") or {})
         for fn, fv in (functions or {}).items():
             merged_fns[str(fn)] = str(fv)
-        target_names = [_normalize_measure_key(k) for k in (measures or {}).keys()][:3]
+        # Align probe target measures across candidates and baseline so MBR compares identical columns
+        prompt_txt = str(item.get("prompt") or "")
+        if baseline_norm:
+            mentioned = [k for k in sorted(baseline_norm.keys()) if k in prompt_txt]
+            rest = [k for k in sorted(baseline_norm.keys()) if k not in mentioned]
+            target_names = (mentioned + rest)[:4]
+        else:
+            target_names = sorted(_normalize_measure_key(k) for k in (measures or {}).keys())[:4]
         if not target_names:
             return []
         target_tbl = str(item.get("measure_table") or "Sales")
@@ -900,7 +908,7 @@ def select_mbr_exec_winner(
         any(not c.get("all_blank") for c in grp) for grp in clusters.values()
     )
 
-    def _cluster_score(sig: tuple[Any, ...], grp: list[dict[str, Any]]) -> tuple[float, int, float]:
+    def _cluster_score(sig: tuple[Any, ...], grp: list[dict[str, Any]]) -> tuple[float, int, float, str]:
         score = float(len(grp))
         clean_cnt = sum(1 for c in grp if c.get("antipatterns", 0) == 0)
         score += 0.35 * (clean_cnt / len(grp))
@@ -909,15 +917,19 @@ def select_mbr_exec_winner(
         if any_non_blank_cluster and all(c.get("all_blank") for c in grp):
             score -= 0.75
         med_ms = statistics.median(float(c.get("engine_ms") or 9999.0) for c in grp)
-        return (score, len(grp), -med_ms)
+        # Deterministic canonical tie-breaker so reversing candidate order never flips a tie
+        sig_key = json.dumps(sig, default=str, sort_keys=True)
+        return (round(score, 6), len(grp), -round(med_ms, 1), sig_key)
 
     best_cluster: list[dict[str, Any]] | None = None
+    best_cluster_rank: tuple[float, int, float, str] | None = None
     best_cluster_score = -1e9
     best_cluster_sig: tuple[Any, ...] | None = None
     for sig, grp in clusters.items():
-        sc = _cluster_score(sig, grp)
-        if sc[0] > best_cluster_score:
-            best_cluster_score = sc[0]
+        rk = _cluster_score(sig, grp)
+        if best_cluster_rank is None or rk > best_cluster_rank:
+            best_cluster_rank = rk
+            best_cluster_score = rk[0]
             best_cluster = grp
             best_cluster_sig = sig
 
@@ -942,19 +954,25 @@ def select_mbr_exec_winner(
     if best_cluster:
         # Tie-break inside winning execution cluster: prefer action matching baseline presence,
         # fewest inf/nan, fewest anti-patterns, fastest engine_ms, shortest DAX
-        def _member_rank(c: dict[str, Any]) -> tuple[int, int, int, float, int]:
+        def _member_rank(c: dict[str, Any]) -> tuple[int, int, int, float, int, str]:
             act = str(c.get("action") or "")
             if has_baseline:
                 act_pen = 0 if act in ("fix", "optimize", "optimize_perf", "patch_measures") else 1
             else:
                 act_pen = 0 if act in ("author", "author_query") else 1
             dlen = len(str(c.get("dax") or "")) + sum(len(str(v)) for v in (c.get("measures") or {}).values())
+            canon = json.dumps(
+                {"a": act, "d": c.get("dax"), "m": c.get("measures"), "f": c.get("functions")},
+                sort_keys=True,
+                default=str,
+            )
             return (
                 act_pen,
                 int(c.get("has_inf_nan", False)),
                 int(c.get("antipatterns", 0)),
-                float(c.get("engine_ms") or 9999.0),
+                round(float(c.get("engine_ms") or 9999.0), 1),
                 dlen,
+                canon,
             )
 
         winner = min(best_cluster, key=_member_rank)
