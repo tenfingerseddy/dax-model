@@ -411,6 +411,35 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 )
                 break
 
+    if re.search(r"\bVAR\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*\([^)]*\)\s*=>", cleaned, re.IGNORECASE):
+        traps.append(
+            "var_inline_lambda: DAX does not support inline lambda functions inside VAR; "
+            "declare 2026 DAX UDFs with 'DEFINE FUNCTION Name = (...) => ...' instead."
+        )
+
+    for args in _iter_call_args(cleaned, "DATESBETWEEN"):
+        non_empty = [a for a in args if a]
+        if len(non_empty) != 3:
+            traps.append(
+                f"invalid_arg_count_datesbetween: DATESBETWEEN(dates, start_date, end_date) requires exactly 3 arguments (got {len(non_empty)})."
+            )
+
+    for args in _iter_call_args(cleaned, "TREATAS"):
+        non_empty = [a for a in args if a]
+        if len(non_empty) < 2:
+            traps.append(
+                f"invalid_arg_count_treatas: TREATAS(table_expr, col1[, col2, ...]) requires at least 2 arguments (got {len(non_empty)})."
+            )
+
+    for pfn in ("PATHITEM", "PATHITEMREVERSE"):
+        for args in _iter_call_args(cleaned, pfn):
+            if len(args) >= 3:
+                a2 = args[2].strip().upper()
+                if a2 not in {"0", "1", "TEXT", "INTEGER"} and re.match(r"^(?:[A-Za-z0-9_]*)$", a2):
+                    traps.append(
+                        f"invalid_pathitem_type({pfn}): final type argument to {pfn}() must be unquoted TEXT (0) or INTEGER (1), not '{args[2].strip() or 'quoted string'}'."
+                    )
+
     return traps
 
 

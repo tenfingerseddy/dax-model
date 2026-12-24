@@ -179,6 +179,19 @@ def extract_hard_candidate_v2(
     if isinstance(raw_funcs, dict):
         functions = {str(k).strip(): _unescape_double_escaped_dax(str(v)).strip() for k, v in raw_funcs.items() if v is not None}
 
+    # Route misfiled DAX UDF lambda definitions out of `measures` into `functions` (prevents Gate-1 unknown_measure_patch).
+    if isinstance(measures, dict) and measures:
+        udf_lambda_re = re.compile(r"^\s*(?:FUNCTION\s+[A-Za-z_][A-Za-z0-9_.]*\s*=\s*)?\([^)]*\)\s*=>", re.IGNORECASE)
+        moved: list[str] = []
+        for mk, mv in list(measures.items()):
+            if udf_lambda_re.match(mv or ""):
+                if functions is None:
+                    functions = {}
+                functions.setdefault(mk, mv.strip())
+                moved.append(mk)
+        for mk in moved:
+            del measures[mk]
+
     dax_raw = chosen.get("dax")
     if isinstance(dax_raw, dict) and measures is None:
         measures = {

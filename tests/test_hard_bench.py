@@ -987,3 +987,33 @@ def test_diagnose_classifies_live_fabric_udf_join_rowctx_and_parse_buckets() -> 
     diag = diagnose_run({"model": "test", "suite": "v2", "records": [c[0] for c in cases]})
     assert diag["repairable_failures"] == len(cases)
     assert diag["repairable_ceiling_pct"] == 100.0
+
+
+def test_live_v7_compile_traps_and_udf_in_measures_routing() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+    from dax_eval.hard_runner import extract_hard_candidate_v2
+
+    assert any("var_inline_lambda" in t for t in check_dax_compile_traps("VAR _f = (x) => x + 1 RETURN _f(2)"))
+    assert any("invalid_arg_count_datesbetween" in t for t in check_dax_compile_traps("DATESBETWEEN('Date'[Date], MIN('Date'[Date]))"))
+    assert any("invalid_arg_count_treatas" in t for t in check_dax_compile_traps("TREATAS(VALUES('Product'[Category]))"))
+    assert any("invalid_pathitem_type" in t for t in check_dax_compile_traps('PATHITEM("A|B", 1, "TEXT")'))
+    assert any("invalid_pathitem_type" in t for t in check_dax_compile_traps("PATHITEMREVERSE(p, 1, STRING)"))
+    # Valid DAX forms must remain zero-FP
+    assert check_dax_compile_traps("DATESBETWEEN('Date'[Date], DATE(2025,1,1), DATE(2025,12,31))") == []
+    assert check_dax_compile_traps("TREATAS(VALUES('Product'[Category]), 'Budget'[Category])") == []
+    assert check_dax_compile_traps('PATHITEM("A|B", 1, TEXT)') == []
+    assert check_dax_compile_traps('PATHITEMREVERSE("A|B", 1, 1)') == []
+    assert check_dax_compile_traps("DEFINE FUNCTION F = (x : NUMERIC VAL) => x + 1 EVALUATE ROW(\"V\", F(2))") == []
+
+    raw = json.dumps({
+        "action": "patch_measures",
+        "measures": {
+            "FxConvert": "(amount : NUMERIC VAL, rate : NUMERIC VAL) => amount * rate",
+            "Net Sales AUD": "SUMX('Sales', FxConvert('Sales'[Amount], 1.0))",
+        },
+        "why": "fixed fx direction",
+    })
+    act, _, meas, fns, _ = extract_hard_candidate_v2(raw)
+    assert act == "patch_measures"
+    assert meas == {"Net Sales AUD": "SUMX('Sales', FxConvert('Sales'[Amount], 1.0))"}
+    assert fns == {"FxConvert": "(amount : NUMERIC VAL, rate : NUMERIC VAL) => amount * rate"}
