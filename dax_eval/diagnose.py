@@ -21,12 +21,18 @@ from dax_eval.hard_runner import _extract_fabric_error_text
 
 REPAIRABLE_BUCKETS = {
     "multi_table_removefilters",
+    "removefilters_or_keepfilters_misuse",
     "unresolved_name",
     "reserved_keyword_var",
     "non_column_agg",
+    "bare_column_no_row_context",
+    "natural_join_error",
+    "udf_interface_not_implemented",
+    "table_or_addcolumns_api",
     "values_or_groupby_api",
     "dax_parser_syntax",
     "perf_antipattern",
+    "parse_error",
     "other_engine_error",
 }
 
@@ -51,6 +57,9 @@ def classify_hard_failure(record: dict[str, Any]) -> tuple[str, str]:
     if exp_act == "keep_baseline" and got_act != exp_act:
         return ("false_fix", f"Expected keep_baseline, got {got_act or 'missing'}")
 
+    if got_act == "parse_error" or "got=parse_error" in rl:
+        return ("parse_error", "Malformed or truncated JSON output (increase max_answer_tokens or use split_json)")
+
     if "wrong_action(" in rl or (exp_act and got_act and got_act != exp_act and not (
         {exp_act, got_act} <= {"optimize", "optimize_perf"}
     )):
@@ -67,13 +76,23 @@ def classify_hard_failure(record: dict[str, Any]) -> tuple[str, str]:
         ml = msg.lower()
         if "multiple table arguments" in ml or "must be from the same table" in ml:
             return ("multi_table_removefilters", msg[:180])
-        if "failed to resolve name" in ml or "cannot be found" in ml or "cannot find table" in ml:
+        if "removefilters function cannot be used as a table" in ml or "keepfilters function can only be used" in ml:
+            return ("removefilters_or_keepfilters_misuse", msg[:180])
+        if "a single value for column" in ml:
+            return ("bare_column_no_row_context", msg[:180])
+        if "naturalinnerjoin" in ml or "naturalleftouterjoin" in ml or "no common join columns" in ml:
+            return ("natural_join_error", msg[:180])
+        if "interface not implemented" in ml:
+            return ("udf_interface_not_implemented", msg[:180])
+        if "base table is expected" in ml or "cannot add column" in ml:
+            return ("table_or_addcolumns_api", msg[:180])
+        if "failed to resolve name" in ml or "cannot be found" in ml or "cannot find table" in ml or "was not found in the input table" in ml:
             return ("unresolved_name", msg[:180])
         if "the syntax for '" in ml:
             return ("reserved_keyword_var", msg[:180])
         if "only accepts a column reference" in ml:
             return ("non_column_agg", msg[:180])
-        if any(k in ml for k in ("groupby", "too many arguments were passed to the values", "true/false expression", "treatas")):
+        if any(k in ml for k in ("groupby", "too many arguments were passed to the values", "values function expects", "true/false expression", "treatas")):
             return ("values_or_groupby_api", msg[:180])
         return ("other_engine_error", msg[:180])
 

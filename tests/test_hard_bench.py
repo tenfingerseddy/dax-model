@@ -967,3 +967,23 @@ def test_prune_schema_markdown_preserves_100pct_hard_v2_gold_recall() -> None:
         gold_txt = str(it.get("gold_dax") or "") + "\n" + "\n".join(str(v) for v in (it.get("gold_measures") or {}).values())
         for ref in sorted(set(MEASURE_REF_RE.findall(gold_txt)) & catalog_all):
             assert f"[{ref}]" in pruned_u, f"Pruned away gold measure [{ref}] on {it['id']}"
+
+
+def test_diagnose_classifies_live_fabric_udf_join_rowctx_and_parse_buckets() -> None:
+    from dax_eval.diagnose import classify_hard_failure, diagnose_run
+
+    cases = [
+        ({"id": "T1", "passed": False, "expect_action": "author", "got_action": "author", "gate1_syntax": True, "reason": "S1:engine_error(A single value for column 'Quantity' in table 'Sales' cannot be determined.)"}, "bare_column_no_row_context"),
+        ({"id": "T2", "passed": False, "expect_action": "optimize_perf", "got_action": "optimize", "gate1_syntax": True, "reason": "S1:engine_error(Too many arguments were passed to the NATURALINNERJOIN function.)"}, "natural_join_error"),
+        ({"id": "T3", "passed": False, "expect_action": "author_query", "got_action": "author_query", "gate1_syntax": True, "reason": "Q1:engine_error(Interface not implemented.)"}, "udf_interface_not_implemented"),
+        ({"id": "T4", "passed": False, "expect_action": "author", "got_action": "author", "gate1_syntax": True, "reason": "S1:engine_error(REMOVEFILTERS function cannot be used as a table expression.)"}, "removefilters_or_keepfilters_misuse"),
+        ({"id": "T5", "passed": False, "expect_action": "author", "got_action": "author", "gate1_syntax": True, "reason": "S1:engine_error(Function 'ADDCOLUMNS' cannot add column [_Net] since it already exists.)"}, "table_or_addcolumns_api"),
+        ({"id": "T6", "passed": False, "expect_action": "author_query", "got_action": "parse_error", "gate1_syntax": False, "reason": "wrong_action(expected=author_query,got=parse_error)"}, "parse_error"),
+    ]
+    for rec, expected_bucket in cases:
+        b, _ = classify_hard_failure(rec)
+        assert b == expected_bucket, f"{rec['id']}: expected {expected_bucket}, got {b}"
+
+    diag = diagnose_run({"model": "test", "suite": "v2", "records": [c[0] for c in cases]})
+    assert diag["repairable_failures"] == len(cases)
+    assert diag["repairable_ceiling_pct"] == 100.0
