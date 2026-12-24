@@ -1017,3 +1017,68 @@ def test_live_v7_compile_traps_and_udf_in_measures_routing() -> None:
     assert act == "patch_measures"
     assert meas == {"Net Sales AUD": "SUMX('Sales', FxConvert('Sales'[Amount], 1.0))"}
     assert fns == {"FxConvert": "(amount : NUMERIC VAL, rate : NUMERIC VAL) => amount * rate"}
+
+
+def test_hard_runner_fixes_429_retry_patch_define_and_dynamic_measure_table(monkeypatch) -> None:
+    import subprocess
+    from dax_eval import hard_runner as hr
+
+    # 1. Dynamic measure_table in build_hard_messages (never hardcode 'Sales')
+    msgs = hr.build_hard_messages(
+        {
+            "id": "GA-01",
+            "prompt": "Fix [Net Claims]",
+            "measure_table": "Claims",
+            "baseline_measures": {"Net Claims": "SUM('Claims'[Amount])"},
+        },
+        "# Schema\n- Claims(Amount)",
+    )
+    assert "on table 'Claims'" in msgs[1]["content"]
+    assert "MEASURE 'Claims'[Net Claims]" in msgs[1]["content"]
+    assert "on table 'Sales'" not in msgs[1]["content"]
+
+    # 2. _engine_compile_repair_issues for patch_measures includes DEFINE + table_name + functions
+    captured = {}
+
+    def fake_exec(ws, ds, q, access_token=None):
+        captured["q"] = q
+        return ([{"[Net Claims]": 10.0}], 12.0)
+
+    monkeypatch.setattr(hr, "execute_dax", fake_exec)
+    errs = hr._engine_compile_repair_issues(
+        {
+            "id": "GA-01",
+            "measure_table": "Claims",
+            "baseline_measures": {"Net Claims": "SUM('Claims'[Amount])"},
+            "baseline_functions": {"ToUSD": "(x : NUMERIC VAL) => x"},
+        },
+        "patch_measures",
+        None,
+        {"Net Claims": "ToUSD(SUM('Claims'[Amount]))"},
+        None,
+        workspace_id="w",
+        dataset_id="d",
+    )
+    assert errs == []
+    assert captured["q"].startswith("DEFINE\n")
+    assert "MEASURE 'Claims'[Net Claims]" in captured["q"]
+    assert "FUNCTION ToUSD" in captured["q"]
+
+    # 3. _fab_execute_dax retries HTTP 429 instead of returning empty rows!
+    calls = {"n": 0}
+    monkeypatch.setattr(hr.time, "sleep", lambda _: None)
+
+    def fake_run(cmd, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"status_code": 429, "text": ""}), stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0,
+            stdout=json.dumps({"status_code": 200, "text": {"results": [{"tables": [{"rows": [{"[v]": 99}]}]}]}}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(hr.subprocess, "run", fake_run)
+    rows, _ = hr._fab_execute_dax("w", "d", "EVALUATE ROW(\"v\", 99)")
+    assert calls["n"] == 2
+    assert rows == [{"[v]": 99}]

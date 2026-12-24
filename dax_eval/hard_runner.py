@@ -311,10 +311,11 @@ def build_hard_messages(
             parts.append(f"FUNCTION {fname} = {fbody}")
         parts.append("")
     if bm:
-        parts.append("Existing model measures (on table 'Sales'):")
+        target_tbl = str(item.get("measure_table") or "Sales")
+        parts.append(f"Existing model measures (on table '{target_tbl}'):")
         if isinstance(bm, dict):
             for mname, mexpr in bm.items():
-                parts.append(f"MEASURE 'Sales'[{mname}] =\n{mexpr}\n")
+                parts.append(f"MEASURE '{target_tbl}'[{mname}] =\n{mexpr}\n")
         else:
             for entry in bm:
                 if isinstance(entry, dict):
@@ -334,39 +335,65 @@ def build_hard_messages(
     ]
 
 
-def _fab_execute_dax(workspace_id: str, dataset_id: str, dax_query: str) -> tuple[list[dict[str, Any]], float]:
+def _fab_execute_dax(
+    workspace_id: str,
+    dataset_id: str,
+    dax_query: str,
+    *,
+    max_retries: int = 5,
+) -> tuple[list[dict[str, Any]], float]:
     """Execute one DAX query against a live Fabric/Power BI semantic model via `fab api -A powerbi`."""
     payload = {
         "queries": [{"query": dax_query}],
         "serializerSettings": {"includeNulls": True},
     }
     endpoint = f"groups/{workspace_id}/datasets/{dataset_id}/executeQueries"
-    t0 = time.perf_counter()
-    proc = subprocess.run(
-        ["fab", "api", "-A", "powerbi", "-X", "post", endpoint, "-i", json.dumps(payload)],
-        text=True,
-        capture_output=True,
-        timeout=90,
-        check=False,
-    )
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-    if proc.returncode != 0:
-        raise RuntimeError(f"fab executeQueries failed (rc={proc.returncode}): {proc.stderr or proc.stdout}")
-    raw = json.loads(proc.stdout)
-    body = raw.get("text", raw)
-    if isinstance(body, str):
-        body = json.loads(body)
-    if "error" in body:
-        raise RuntimeError(f"DAX engine error: {json.dumps(body['error'])}")
-    results = body.get("results") or []
-    if not results:
-        return [], elapsed_ms
-    first = results[0]
-    if "error" in first:
-        raise RuntimeError(f"DAX query error: {json.dumps(first['error'])}")
-    tables = first.get("tables") or []
-    rows = tables[0].get("rows", []) if tables else []
-    return rows, elapsed_ms
+    last_err = ""
+    for attempt in range(max(1, max_retries)):
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            ["fab", "api", "-A", "powerbi", "-X", "post", endpoint, "-i", json.dumps(payload)],
+            text=True,
+            capture_output=True,
+            timeout=90,
+            check=False,
+        )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if proc.returncode != 0:
+            last_err = f"fab executeQueries failed (rc={proc.returncode}): {proc.stderr or proc.stdout}"
+            if attempt + 1 < max_retries and ("429" in last_err or "TooManyRequests" in last_err or "503" in last_err):
+                time.sleep(min(30.0, 2.5 * (2**attempt)))
+                continue
+            raise RuntimeError(last_err)
+        raw = json.loads(proc.stdout)
+        status_code = raw.get("status_code")
+        if isinstance(status_code, int) and status_code in (429, 502, 503, 504):
+            last_err = f"Power BI executeQueries HTTP {status_code}: {str(raw.get('text', ''))[:300]}"
+            if attempt + 1 < max_retries:
+                time.sleep(min(30.0, 2.5 * (2**attempt)))
+                continue
+            raise RuntimeError(last_err)
+        body = raw.get("text", raw)
+        if isinstance(body, str):
+            body = json.loads(body) if body.strip() else {}
+        if isinstance(status_code, int) and status_code >= 400 and "error" not in body:
+            raise RuntimeError(f"Power BI executeQueries HTTP {status_code}: {json.dumps(body)[:400]}")
+        if "error" in body:
+            err_txt = json.dumps(body["error"])
+            if attempt + 1 < max_retries and ("TooManyRequests" in err_txt or "429" in err_txt):
+                time.sleep(min(30.0, 2.5 * (2**attempt)))
+                continue
+            raise RuntimeError(f"DAX engine error: {err_txt}")
+        results = body.get("results") or []
+        if not results:
+            return [], elapsed_ms
+        first = results[0]
+        if "error" in first:
+            raise RuntimeError(f"DAX query error: {json.dumps(first['error'])}")
+        tables = first.get("tables") or []
+        rows = tables[0].get("rows", []) if tables else []
+        return rows, elapsed_ms
+    raise RuntimeError(last_err or "fab executeQueries exhausted retries")
 
 
 def _http_execute_dax(
@@ -670,7 +697,10 @@ def _engine_compile_repair_issues(
             target_names = list((measures or {}).keys())[:3] or list(merged.keys())[:1]
             if not target_names:
                 return []
-            dblock = _render_define_measures(merged, merged_fns or None)
+            target_tbl = str(item.get("measure_table") or "Sales")
+            dblock = "DEFINE\n" + _render_define_measures(
+                merged, table_name=target_tbl, merged_functions=merged_fns or None
+            )
             cols = ", ".join(f'"{_normalize_measure_key(n)}", [{_normalize_measure_key(n)}]' for n in target_names)
             probe_q = f"{dblock}\nEVALUATE ROW({cols})"
             execute_dax(workspace_id, dataset_id, probe_q, access_token=access_token)
