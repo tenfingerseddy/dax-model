@@ -158,3 +158,34 @@ def test_repl_reserved_repair_turns_fire_after_tool_budget_exhausted(monkeypatch
     )
     assert res["items_total"] == 1
     assert idx["i"] == 3, f"Expected reserved repair turn to fire after tool budget exhausted, got {idx['i']} calls"
+
+
+def test_var_table_column_ref_and_calculatesummarize_traps() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    bad_var_ref = (
+        "VAR _lineInvoices = CALCULATETABLE('SubscriptionUsage', REMOVEFILTERS('Plan'))\n"
+        "RETURN COUNTROWS(VALUES(_lineInvoices[InvoiceId]))"
+    )
+    traps = check_dax_compile_traps(bad_var_ref)
+    assert any("var_table_column_ref(_lineInvoices[InvoiceId])" in t for t in traps)
+
+    good_var_iter = (
+        "VAR _lineInvoices = CALCULATETABLE('SubscriptionUsage', REMOVEFILTERS('Plan'))\n"
+        "RETURN COUNTROWS(FILTER(_lineInvoices, [InvoiceId] <> BLANK()))"
+    )
+    assert not any("var_table_column_ref" in t for t in check_dax_compile_traps(good_var_iter))
+
+    bad_fn = "VAR _t = CALCULATESUMMARIZE('Sales', 'Sales'[StoreKey], REMOVEFILTERS('Store'))\nRETURN COUNTROWS(_t)"
+    assert any("unresolved_dax_func(CALCULATESUMMARIZE)" in t for t in check_dax_compile_traps(bad_fn))
+
+
+def test_enrich_engine_error_hints_table_and_scalar() -> None:
+    from dax_eval.repl_agent import _enrich_engine_error_hint
+
+    h_tbl = _enrich_engine_error_hint("Cannot find table '_lineInvoices'.")
+    assert "VAR table variable" in h_tbl and "varName[Column]" in h_tbl
+
+    h_sc = _enrich_engine_error_hint("A single value for column 'FiscalYear' in table 'Calendar' cannot be determined.")
+    assert "SELECTEDVALUE" in h_sc and "row context" in h_sc
+

@@ -240,7 +240,12 @@ TYPO_DAX_FUNCS: dict[str, str] = {
     "KEEPVALUES": "KEEPFILTERS",
     "NOTBLANK": "NOT ISBLANK(...)",
     "CURRENTROW": "VAR (capture current row value in a variable; CURRENTROW is not a DAX function)",
+    "CALCULATESUMMARIZE": "CALCULATETABLE(SUMMARIZE(...), ...)",
 }
+VAR_NAME_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
+VAR_QUAL_COL_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])(?:'([A-Za-z_][A-Za-z0-9_]*)'|([A-Za-z_][A-Za-z0-9_]*))\s*\[([^\]]+)\]"
+)
 RESERVED_VAR_KEYWORDS_RE = re.compile(r"\bVAR\s+(CELL|CELLS|ROWS|EMPTY|JOIN)\s*=", re.IGNORECASE)
 VAR_CALCULATE_MODIFIER_RE = re.compile(
     r"\bVAR\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(REMOVEFILTERS|USERELATIONSHIP|CROSSFILTER|KEEPFILTERS)\s*\(",
@@ -450,6 +455,21 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                         f"(write 'expr, DESC' instead of SQL-style 'expr DESC', which triggers Fabric 'Interface not implemented')."
                     )
                     break
+
+    var_names = {m.group(1).lower(): m.group(1) for m in VAR_NAME_DECL_RE.finditer(cleaned)}
+    if var_names:
+        seen_var_refs: set[str] = set()
+        for m in VAR_QUAL_COL_RE.finditer(cleaned):
+            qual = m.group(1) or m.group(2) or ""
+            col = m.group(3)
+            qlow = qual.lower()
+            if qlow in var_names and qlow not in seen_var_refs:
+                seen_var_refs.add(qlow)
+                vname = var_names[qlow]
+                traps.append(
+                    f"var_table_column_ref({vname}[{col}]): DAX VAR table '{vname}' cannot be used as a table qualifier "
+                    f"before [{col}] (triggers Fabric 'Cannot find table'); reference [{col}] or the base 'Table'[{col}] inside an iterator over {vname}."
+                )
 
     return traps
 

@@ -215,11 +215,22 @@ def format_repl_table(rows: list[dict[str, Any]], ms: float, max_rows: int = 20)
 def _enrich_engine_error_hint(err_msg: str) -> str:
     """Translate opaque Fabric Tabular Engine errors into actionable DAX diagnostics."""
     msg = (err_msg or "").strip()
-    if "interface not implemented" in msg.lower():
+    low = msg.lower()
+    if "interface not implemented" in low:
         return (
             f"{msg} [Hint: In Microsoft Fabric DAX, 'Interface not implemented' is almost always caused by "
-            "SQL-style missing commas before ASC/DESC inside TOPN() or ORDERBY() — write TOPN(1, tbl, [Val], DESC) "
+            "SQL-style missing commas before ASC/DESC inside TOPN() or ORDERBY() - write TOPN(1, tbl, [Val], DESC) "
             "or ORDERBY([Val], DESC), never '[Val] DESC'.]"
+        )
+    if "cannot find table" in low:
+        return (
+            f"{msg} [Hint: If this table name is a local VAR table variable, DAX does not allow varName[Column] "
+            "qualification; iterate over the VAR table and reference [Column] or the original 'ModelTable'[Column].]"
+        )
+    if "a single value for column" in low:
+        return (
+            f"{msg} [Hint: A bare column was referenced outside a row context; wrap it with SELECTEDVALUE/MAX/MIN "
+            "for scalar comparisons, or iterate with SUMX/FILTER(VALUES(...), ...) / RELATED(...) inside row context.]"
         )
     return msg
 
