@@ -189,3 +189,29 @@ def test_enrich_engine_error_hints_table_and_scalar() -> None:
     h_sc = _enrich_engine_error_hint("A single value for column 'FiscalYear' in table 'Calendar' cannot be determined.")
     assert "SELECTEDVALUE" in h_sc and "row context" in h_sc
 
+
+def test_crossfilter_direction_userrelationship_and_datesytd_traps() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    traps_cf = check_dax_compile_traps(
+        "CALCULATE([Total Freight Spend], CROSSFILTER('Shipments'[DeliveryDate], 'Date'[Date], ONE))"
+    )
+    assert any("invalid_crossfilter_direction(ONE)" in t for t in traps_cf)
+    assert not check_dax_compile_traps(
+        "CALCULATE([Total Freight Spend], CROSSFILTER('Shipments'[DeliveryDate], 'Date'[Date], OneWay))"
+    )
+
+    traps_ur = check_dax_compile_traps(
+        "CALCULATE([Total Freight Spend], USERRELATIONSHIP('Shipments'[DeliveryDate], 'Date'[Date]))"
+    )
+    assert any("unresolved_dax_func(USERRELATIONSHIP)" in t for t in traps_ur)
+
+    traps_ytd = check_dax_compile_traps(
+        "CALCULATE([Total Freight Spend], DATESYTD('Date'[Date], DATE(YEAR(MAX('Date'[Date])), 6, 30)))"
+    )
+    assert any("dynamic_datesytd_yearend" in t for t in traps_ytd)
+    assert not check_dax_compile_traps(
+        'CALCULATE([Total Freight Spend], DATESYTD(\'Date\'[Date], "6/30"))'
+    )
+
+

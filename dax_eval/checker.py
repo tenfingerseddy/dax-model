@@ -241,6 +241,17 @@ TYPO_DAX_FUNCS: dict[str, str] = {
     "NOTBLANK": "NOT ISBLANK(...)",
     "CURRENTROW": "VAR (capture current row value in a variable; CURRENTROW is not a DAX function)",
     "CALCULATESUMMARIZE": "CALCULATETABLE(SUMMARIZE(...), ...)",
+    "USERRELATIONSHIP": "USERELATIONSHIP",
+}
+VALID_CROSSFILTER_DIRS = {
+    "NONE",
+    "ONEWAY",
+    "BOTH",
+    "ONEWAY_LEFTFILTERSRIGHT",
+    "ONEWAY_RIGHTFILTERSLEFT",
+    "0",
+    "1",
+    "2",
 }
 VAR_NAME_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
 VAR_QUAL_COL_RE = re.compile(
@@ -469,6 +480,24 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 traps.append(
                     f"var_table_column_ref({vname}[{col}]): DAX VAR table '{vname}' cannot be used as a table qualifier "
                     f"before [{col}] (triggers Fabric 'Cannot find table'); reference [{col}] or the base 'Table'[{col}] inside an iterator over {vname}."
+                )
+
+    for args in _iter_call_args(cleaned, "CROSSFILTER"):
+        if len(args) >= 3:
+            d = args[2].strip().upper()
+            if d and d not in VALID_CROSSFILTER_DIRS:
+                traps.append(
+                    f"invalid_crossfilter_direction({args[2].strip()}): CROSSFILTER() 3rd argument must be "
+                    "None (0), OneWay (1), Both (2), OneWay_LeftFiltersRight, or OneWay_RightFiltersLeft."
+                )
+
+    for args in _iter_call_args(cleaned, "DATESYTD"):
+        if len(args) >= 2:
+            a1 = args[1].strip()
+            if a1 and "(" in a1:
+                traps.append(
+                    "dynamic_datesytd_yearend: DATESYTD() year_end_date must be a constant date string literal "
+                    "(such as \"6/30\" or \"12/31\"), not a dynamic expression like DATE(...)."
                 )
 
     return traps
