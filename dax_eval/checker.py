@@ -440,6 +440,17 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                         f"invalid_pathitem_type({pfn}): final type argument to {pfn}() must be unquoted TEXT (0) or INTEGER (1), not '{args[2].strip() or 'quoted string'}'."
                     )
 
+    for sfn in ("TOPN", "ORDERBY"):
+        for args in _iter_call_args(cleaned, sfn):
+            check_args = args[2:] if sfn == "TOPN" else args
+            for a in check_args:
+                if re.search(r"[\]\)\w]\s+(?:ASC|DESC)\s*$", a, re.IGNORECASE):
+                    traps.append(
+                        f"missing_comma_before_sort_dir({sfn}): DAX {sfn}() requires a comma before ASC/DESC "
+                        f"(write 'expr, DESC' instead of SQL-style 'expr DESC', which triggers Fabric 'Interface not implemented')."
+                    )
+                    break
+
     return traps
 
 

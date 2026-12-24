@@ -209,6 +209,38 @@ def extract_hard_candidate_v2(
     return action, dax, measures, functions, why
 
 
+_PERF_SHAPE_RE = re.compile(
+    r"\b(?:optimi[sz]\w*|speed\s+up|faster|slow\w*|performance|times?\s+out|timeout|vertipaq|formula\s+engine|storage\s+engine|callback)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_action_by_shape(
+    item: dict[str, Any],
+    action: str,
+    dax: str | None,
+    measures: dict[str, str] | None,
+    functions: dict[str, str] | None = None,
+) -> str:
+    """Deterministic, blind action-label normalization derived strictly from request & output shape.
+
+    Never alters `keep_baseline`, `abstain_missing_schema`, or `parse_error`.
+    """
+    act = (action or "").strip().lower()
+    if act in ("keep_baseline", "abstain_missing_schema", "parse_error"):
+        return act
+    has_base_dax = bool(item.get("baseline_dax"))
+    has_base_meas = bool(item.get("baseline_measures"))
+    if act in ("author", "fix") and not has_base_dax and not has_base_meas and dax:
+        if re.match(r"^\s*(?:DEFINE|EVALUATE)\b", dax, re.IGNORECASE):
+            return "author_query"
+    if act in ("author", "fix") and has_base_meas and isinstance(measures, dict) and measures:
+        return "patch_measures"
+    if act == "fix" and has_base_dax and dax and _PERF_SHAPE_RE.search(str(item.get("prompt") or "")):
+        return "optimize"
+    return act
+
+
 def _check_query_safety(query: str) -> tuple[bool, list[str]]:
     """Safety check for full DEFINE / EVALUATE DAX queries (allows DEFINE/EVALUATE/ORDER BY)."""
     errs: list[str] = []

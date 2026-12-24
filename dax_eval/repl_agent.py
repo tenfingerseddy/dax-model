@@ -45,6 +45,7 @@ from dax_eval.hard_runner import (
     execute_dax,
     extract_hard_candidate_v2,
     grade_hard_item,
+    normalize_action_by_shape,
     resolve_schema_path,
     summarize_hard_results,
 )
@@ -211,6 +212,18 @@ def format_repl_table(rows: list[dict[str, Any]], ms: float, max_rows: int = 20)
     return "\n".join(lines)
 
 
+def _enrich_engine_error_hint(err_msg: str) -> str:
+    """Translate opaque Fabric Tabular Engine errors into actionable DAX diagnostics."""
+    msg = (err_msg or "").strip()
+    if "interface not implemented" in msg.lower():
+        return (
+            f"{msg} [Hint: In Microsoft Fabric DAX, 'Interface not implemented' is almost always caused by "
+            "SQL-style missing commas before ASC/DESC inside TOPN() or ORDERBY() — write TOPN(1, tbl, [Val], DESC) "
+            "or ORDERBY([Val], DESC), never '[Val] DESC'.]"
+        )
+    return msg
+
+
 def execute_repl_tool_query(
     query: str,
     *,
@@ -232,7 +245,46 @@ def execute_repl_tool_query(
         rows, ms = execute_dax(workspace_id, dataset_id, q, access_token=access_token)
         return format_repl_table(rows, ms)
     except Exception as exc:  # noqa: BLE001
-        return f"Tabular Engine error: {_extract_fabric_error_text(str(exc))}"
+        return f"Tabular Engine error: {_enrich_engine_error_hint(_extract_fabric_error_text(str(exc)))}"
+
+
+def build_model_fact_card(
+    workspace_id: str,
+    dataset_id: str,
+    schema_text: str,
+    *,
+    access_token: str | None = None,
+) -> str:
+    """Build a compact, 100% blind live Model Fact Card (table row counts & date bounds) for any semantic model."""
+    tables = sorted(set(re.findall(r"^\s*[-*]\s*(?:\*\*)?'?([A-Za-z][A-Za-z0-9_ ]*?)'?(?:\*\*)?\s*(?:\(|:)", schema_text, re.MULTILINE)))
+    if not tables:
+        tables = sorted(set(re.findall(r"'([A-Za-z][A-Za-z0-9_ ]+)'\[", schema_text)))
+    tables = [t.strip() for t in tables if t.strip()][:10]
+    if not tables:
+        return ""
+    lines = ["## Live Model Fact Card (auto-probed)"]
+    branches = [f'ROW("tbl", "{t}", "rows", COUNTROWS(\'{t}\'))' for t in tables]
+    try:
+        rows, _ = execute_dax(workspace_id, dataset_id, "EVALUATE UNION(" + ", ".join(branches) + ")", access_token=access_token)
+        if rows:
+            counts = ", ".join(f"{r.get('[tbl]')}: {r.get('[rows]')}" for r in rows)
+            lines.append(f"- Table row counts: {counts}")
+    except Exception:  # noqa: BLE001
+        pass
+    # Probe Date table range if a Date table with [Date] column exists in schema
+    if re.search(r"'?Date'?\s*\([^)]*\bDate\b|'Date'\[Date\]", schema_text):
+        try:
+            drows, _ = execute_dax(
+                workspace_id,
+                dataset_id,
+                'EVALUATE ROW("MinDate", MIN(\'Date\'[Date]), "MaxDate", MAX(\'Date\'[Date]))',
+                access_token=access_token,
+            )
+            if drows:
+                lines.append(f"- Date range: {drows[0].get('[MinDate]')} to {drows[0].get('[MaxDate]')}")
+        except Exception:  # noqa: BLE001
+            pass
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def run_repl_live(
@@ -247,6 +299,7 @@ def run_repl_live(
     n_trajectories: int = 3,
     max_steps: int = 6,
     max_tool_calls: int = 5,
+    max_repair_turns: int = 2,
     max_tokens: int = 6144,
     temperature: float = 0.6,
     top_p: float = 0.95,
@@ -258,11 +311,17 @@ def run_repl_live(
     syntax_checker_cmd: str | None = None,
     prune_context: bool = True,
     udf_guide: bool = True,
+    fact_card: bool = False,
     save_candidates_path: Path | None = None,
     skip_grading: bool = False,
 ) -> dict[str, Any]:
     """Run autonomous DAX Studio REPL trajectories + MBR-Exec selection against a live Fabric model."""
     schema_dims = infer_generic_probe_dims(schema_text)
+    model_fact_md = (
+        build_model_fact_card(workspace_id, dataset_id, schema_text, access_token=access_token)
+        if fact_card
+        else ""
+    )
     records: list[dict[str, Any]] = []
     saved_trajectories: dict[str, Any] = {}
 
@@ -304,26 +363,30 @@ def run_repl_live(
                 udf_guide=udf_guide,
                 extra_hint=hint,
             )
+            if model_fact_md:
+                msgs[1]["content"] += "\n\n" + model_fact_md
             if baseline_preview:
                 msgs[1]["content"] += "\n\nLive generic execution preview of current baseline:\n" + baseline_preview
             best_cand: dict[str, Any] | None = None
             tool_calls_used = 0
+            repair_turns_used = 0
+            total_turns = max(1, max_steps) + max(0, max_repair_turns)
 
-            for step in range(max(1, max_steps)):
-                is_last = (step == max_steps - 1) or (tool_calls_used >= max_tool_calls)
+            for step in range(total_turns):
+                must_submit = (tool_calls_used >= max_tool_calls) or (step >= max_steps - 1)
                 send_msgs = msgs[:2] + msgs[-8:] if len(msgs) > 10 else list(msgs)
-                if is_last:
+                if must_submit and repair_turns_used == 0:
                     send_msgs = list(send_msgs)
                     send_msgs[-1] = {
                         "role": send_msgs[-1]["role"],
-                        "content": send_msgs[-1]["content"] + "\n\nFINAL TURN: Submit your final verified JSON object now.",
+                        "content": send_msgs[-1]["content"] + "\n\nFINAL TURN: Submit your final verified JSON object now (do not call run_dax).",
                     }
                 raw, ms, toks = _chat_completion_with_usage(
                     base_url=base_url,
                     model=model,
                     messages=send_msgs,
                     max_tokens=max_tokens,
-                    temperature=min(0.8, max(0.3, temperature + 0.05 * ((k % 3) - 1) - 0.04 * step)),
+                    temperature=min(0.8, max(0.25, temperature + 0.05 * ((k % 3) - 1) - 0.04 * step)),
                     top_p=top_p,
                     presence_penalty=presence_penalty,
                     seed=seed + k * 31 + step,
@@ -333,20 +396,30 @@ def run_repl_live(
                 tot_toks += toks
                 kind, payload = parse_repl_turn(raw)
 
-                if kind == "tool_call" and not is_last:
-                    tot_tools += 1
-                    tool_calls_used += 1
-                    obs = execute_repl_tool_query(
-                        payload["query"], workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
-                    )
-                    msgs.append({"role": "assistant", "content": raw})
-                    msgs.append({
-                        "role": "user",
-                        "content": f"Live DAX Studio result ({max_steps - 1 - step} turns left):\n{obs}\n\nNext: run another targeted diagnostic query or submit your final verified JSON object.",
-                    })
-                    continue
+                if kind == "tool_call":
+                    if not must_submit:
+                        tot_tools += 1
+                        tool_calls_used += 1
+                        obs = execute_repl_tool_query(
+                            payload["query"], workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
+                        )
+                        msgs.append({"role": "assistant", "content": raw})
+                        msgs.append({
+                            "role": "user",
+                            "content": f"Live DAX Studio result ({max(0, max_tool_calls - tool_calls_used)} tool calls left):\n{obs}\n\nNext: run another targeted diagnostic query or submit your final verified JSON object.",
+                        })
+                        continue
+                    if repair_turns_used < max_repair_turns:
+                        repair_turns_used += 1
+                        msgs.append({"role": "assistant", "content": raw})
+                        msgs.append({
+                            "role": "user",
+                            "content": "Tool budget is exhausted. Do NOT call run_dax again; submit your ONE final JSON answer object (action, dax/measures/functions, why) now.",
+                        })
+                        continue
 
                 act, dax, meas, fns, why = extract_hard_candidate_v2(raw)
+                act = normalize_action_by_shape(item, act, dax, meas, fns)
                 compiled, sig, eng_ms, has_inf, all_blk, ap_cnt = False, None, 0.0, False, True, 0
                 comp_issues: list[str] = []
                 anomalies: list[str] = []
@@ -368,7 +441,7 @@ def run_repl_live(
                                 probes, workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
                             )
                             if not compiled and err_msg:
-                                comp_issues = [f"Tabular Engine compile error: {err_msg}"]
+                                comp_issues = [f"Tabular Engine compile error: {_enrich_engine_error_hint(err_msg)}"]
                             elif compiled:
                                 anomalies = detect_probe_anomalies(
                                     sig, has_inf_nan=has_inf, all_blank=all_blk, antipatterns=ap_cnt,
@@ -385,12 +458,16 @@ def run_repl_live(
                 if compiled or best_cand is None or not best_cand.get("compiled"):
                     best_cand = cand
                 severe = [a for a in anomalies if ("Infinity" in a or "EVERY generic slice" in a or "Performance anti-pattern" in a)]
-                if (comp_issues or severe) and not is_last:
+                if (comp_issues or severe) and repair_turns_used < max_repair_turns:
+                    repair_turns_used += 1
                     keep_note = f"Keep the EXACT same JSON 'action' value ('{act}') unless keep_baseline/abstain_missing_schema is warranted. " if act != "parse_error" else ""
                     fb = (
-                        f"Submission rejected by compiler. {keep_note}Fix:\n" + "\n".join(f"- {m}" for m in comp_issues)
+                        f"Submission rejected by compiler (repair {repair_turns_used}/{max_repair_turns}). {keep_note}Fix:\n"
+                        + "\n".join(f"- {m}" for m in comp_issues)
                         if comp_issues
-                        else f"Live probe flagged issues:\n{format_probe_preview(sig)}\n" + "\n".join(f"- {a}" for a in severe) + f"\n{keep_note}Fix and resubmit."
+                        else f"Live probe flagged issues (repair {repair_turns_used}/{max_repair_turns}):\n{format_probe_preview(sig)}\n"
+                        + "\n".join(f"- {a}" for a in severe)
+                        + f"\n{keep_note}Fix and resubmit."
                     )
                     msgs.append({"role": "assistant", "content": raw})
                     msgs.append({"role": "user", "content": fb})
@@ -461,6 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-trajectories", type=int, default=3)
     ap.add_argument("--max-steps", type=int, default=6)
     ap.add_argument("--max-tool-calls", type=int, default=5)
+    ap.add_argument("--max-repair-turns", type=int, default=2)
     ap.add_argument("--max-tokens", type=int, default=6144)
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--seed", type=int, default=42)
@@ -468,6 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--syntax-checker-server", default=os.environ.get("DAX_PARSER_SERVER"))
     ap.add_argument("--no-prune-context", action="store_true")
     ap.add_argument("--no-udf-guide", action="store_true")
+    ap.add_argument("--fact-card", action="store_true")
     ap.add_argument("--save-candidates", type=Path, default=None)
     ap.add_argument("--no-grade", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
@@ -504,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
             n_trajectories=args.n_trajectories,
             max_steps=args.max_steps,
             max_tool_calls=args.max_tool_calls,
+            max_repair_turns=args.max_repair_turns,
             max_tokens=args.max_tokens,
             temperature=args.temperature,
             seed=args.seed,
@@ -513,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
             syntax_checker_cmd=syntax_label,
             prune_context=not args.no_prune_context,
             udf_guide=not args.no_udf_guide,
+            fact_card=args.fact_card,
             save_candidates_path=args.save_candidates,
             skip_grading=args.no_grade,
         )

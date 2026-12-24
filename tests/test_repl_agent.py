@@ -98,3 +98,63 @@ def test_counterexample_winner_keeps_lead_unless_disproved() -> None:
     assert w3 is lead and r3 == "counterexample_both_failed_keep_lead"
     msgs = build_counterexample_probe_messages({"id": "T1", "prompt": "Closing stock per product"}, "# Schema")
     assert "falsifiable" in msgs[0]["content"].lower()
+
+
+def test_topn_orderby_missing_comma_trap_and_route_by_shape() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+    from dax_eval.hard_runner import normalize_action_by_shape
+
+    assert any("missing_comma_before_sort_dir(TOPN)" in t for t in check_dax_compile_traps("TOPN(1, _t, [@Net] ASC, [SKU] DESC)"))
+    assert any("missing_comma_before_sort_dir(ORDERBY)" in t for t in check_dax_compile_traps("RANK(DENSE, _t, ORDERBY([Gap] DESC, [Cat] ASC))"))
+    # Valid DAX comma-separated sort order and query-level ORDER BY must have zero FP
+    assert check_dax_compile_traps("TOPN(1, _t, [@Net], ASC, [SKU], DESC)") == []
+    assert check_dax_compile_traps("RANK(DENSE, _t, ORDERBY([Gap], DESC, [Cat], ASC))") == []
+    assert check_dax_compile_traps("EVALUATE 'Product' ORDER BY 'Product'[SKU] DESC") == []
+
+    # Route-by-shape normalization preserves restraint and routes query/patch/perf cleanly
+    assert normalize_action_by_shape({"id": "Q1", "prompt": "Return table"}, "author", "DEFINE VAR x = 1 EVALUATE ROW(\"v\", x)", None) == "author_query"
+    assert normalize_action_by_shape({"id": "P1", "prompt": "Fix", "baseline_measures": {"A": "1"}}, "fix", None, {"A": "2"}) == "patch_measures"
+    assert normalize_action_by_shape({"id": "O1", "prompt": "Optimize slow measure", "baseline_dax": "SUMX(Sales, 1)"}, "fix", "SUM(Sales[Qty])", None) == "optimize"
+    assert normalize_action_by_shape({"id": "R1", "prompt": "Fix", "baseline_dax": "1"}, "keep_baseline", None, None) == "keep_baseline"
+
+
+def test_repl_reserved_repair_turns_fire_after_tool_budget_exhausted(monkeypatch) -> None:
+    from dax_eval import repl_agent as ra
+
+    responses = [
+        '{"tool": "run_dax", "query": "EVALUATE ROW(\\"c\\", 1)"}',
+        '{"action": "author", "dax": "TOPN(1, _t, [V] DESC)", "why": "first try"}',
+        '{"action": "author", "dax": "SUM(\'Sales\'[Quantity])", "why": "fixed compile error"}',
+    ]
+    idx = {"i": 0}
+
+    def fake_chat(**kwargs):
+        r = responses[min(idx["i"], len(responses) - 1)]
+        idx["i"] += 1
+        return r, 10.0, 20
+
+    def fake_exec_tool(q, **kwargs):
+        return "Query succeeded in 10ms (1 rows): [c] | 1"
+
+    def fake_probes(probes, **kwargs):
+        return True, (("grand", ((("[v]", ("NUM", 42.0)),),)),), 15.0, False, False, ""
+
+    monkeypatch.setattr(ra, "_chat_completion_with_usage", fake_chat)
+    monkeypatch.setattr(ra, "execute_repl_tool_query", fake_exec_tool)
+    monkeypatch.setattr(ra, "execute_candidate_probes", fake_probes)
+
+    res = ra.run_repl_live(
+        [{"id": "T1", "prompt": "Total qty", "measure_name": "Q", "measure_table": "Sales"}],
+        schema_text="# Schema\n- Sales(Quantity)",
+        base_url="http://127.0.0.1:8080",
+        model="mock",
+        workspace_id="w",
+        dataset_id="d",
+        n_trajectories=1,
+        max_steps=2,
+        max_tool_calls=1,
+        max_repair_turns=2,
+        skip_grading=True,
+    )
+    assert res["items_total"] == 1
+    assert idx["i"] == 3, f"Expected reserved repair turn to fire after tool budget exhausted, got {idx['i']} calls"
