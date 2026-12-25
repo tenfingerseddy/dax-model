@@ -456,6 +456,23 @@ def _compile_dax_regexes(
     return dax_expr_re, dax_query_re
 
 
+_INLINE_BASELINE_RE = re.compile(r"(?:^|\n)\s*baseline_dax\s*:\s*\S", re.IGNORECASE)
+
+
+def _item_has_baseline_dax(item: dict[str, Any]) -> bool:
+    """Detect single-measure baselines from explicit `baseline_dax`, inline prompt blocks, or single-entry `baseline_measures`."""
+    if str(item.get("baseline_dax") or "").strip():
+        return True
+    for key in ("prompt", "task", "question"):
+        txt = item.get(key)
+        if isinstance(txt, str) and _INLINE_BASELINE_RE.search(txt):
+            return True
+    bm = item.get("baseline_measures")
+    if isinstance(bm, dict) and len(bm) == 1:
+        return True
+    return False
+
+
 def build_dax_llguidance_grammar(
     schema_text: str = "",
     *,
@@ -480,7 +497,7 @@ def build_dax_llguidance_grammar(
         blocking reserved `VAR` names, hallucinated functions, and MDX dot notation).
     """
     if has_baseline is None and isinstance(item, dict):
-        has_baseline = bool(item.get("baseline_dax"))
+        has_baseline = _item_has_baseline_dax(item)
     if has_baseline_measures is None and isinstance(item, dict):
         has_baseline_measures = bool(item.get("baseline_measures"))
     if allow_author_query is None:

@@ -168,6 +168,27 @@ def _split_turn_llguidance_completion(
     return combined, elapsed_ms, think_toks + ans_toks
 
 
+def detect_split_turn_think_stop(stage1_resp: dict[str, Any], max_think_tokens: int) -> tuple[bool, bool]:
+    """Return `(stopped_think, hit_think_limit)` accurately across llama-server versions.
+
+    `llama-server` b13501+ reports `stop_type: "word" | "eos" | "limit"` and `stopped_limit`
+    rather than setting legacy `stopped_word: true` on special stop tokens like `</think>`.
+    """
+    tim = stage1_resp.get("timings") or {}
+    think_toks = int(tim.get("predicted_n") or stage1_resp.get("tokens_predicted") or 0)
+    stop_type = str(stage1_resp.get("stop_type") or "").strip().lower()
+    hit_limit = bool(stage1_resp.get("stopped_limit")) or stop_type == "limit" or (
+        max_think_tokens > 0 and think_toks >= max_think_tokens
+    )
+    stopped_think = (not hit_limit) and (
+        bool(stage1_resp.get("stopped_word"))
+        or bool(stage1_resp.get("stopped_eos"))
+        or stop_type in ("word", "eos")
+        or (0 < think_toks < max_think_tokens)
+    )
+    return stopped_think, hit_limit
+
+
 def _chat_completion_with_usage(
     base_url: str,
     model: str,

@@ -280,3 +280,40 @@ def test_compile_traps_natural_join_removefilters_table_and_query_action_hint() 
 
     issues = _syntax_only_repair_issues("author", 'DEFINE VAR _x = 1 EVALUATE ROW("x", _x)', None, None)
     assert any("author_query" in msg for msg in issues), issues
+
+
+def test_llguidance_detects_inline_baseline_dax_and_single_baseline_measure() -> None:
+    """Prevent silently forbidding fix/optimize when baseline_dax is inline in prompt or single baseline_measures."""
+    inline_item = {
+        "id": "T-INLINE-1",
+        "prompt": "Repair [Net Sales].\n\nbaseline_dax:\nSUM('Sales'[Amount])",
+    }
+    g_inline = build_dax_llguidance_grammar("", item=inline_item, mode="json", allow_thinking=False)
+    for act in ('"fix"', '"optimize"', '"optimize_perf"', '"keep_baseline"'):
+        assert act in g_inline, f"{act} missing from inline-baseline grammar"
+
+    single_bm_item = {
+        "id": "T-BM-1",
+        "prompt": "Fix [Net Sales].",
+        "baseline_measures": {"[Net Sales]": "SUM('Sales'[Amount])"},
+    }
+    g_bm = build_dax_llguidance_grammar("", item=single_bm_item, mode="json", allow_thinking=False)
+    for act in ('"fix"', '"optimize"', '"patch_measures"', '"keep_baseline"'):
+        assert act in g_bm, f"{act} missing from single-baseline-measure grammar"
+
+    # Explicit has_baseline=False override must still be respected
+    g_override = build_dax_llguidance_grammar("", item=inline_item, mode="json", allow_thinking=False, has_baseline=False)
+    assert '"fix"' not in g_override
+
+
+def test_detect_split_turn_think_stop_handles_b13501_stop_type_and_limits() -> None:
+    """Accurately detect finished </think> vs thinking-limit truncation across llama-server versions."""
+    from dax_eval.runner import detect_split_turn_think_stop
+
+    # llama-server b13501: stop_type='word', stopped_word omitted/False, think_toks < limit
+    assert detect_split_turn_think_stop({"stop_type": "word", "stopped_word": False, "timings": {"predicted_n": 950}}, 3072) == (True, False)
+    # Token-count finished under limit even without explicit stop_type
+    assert detect_split_turn_think_stop({"stopped_word": False, "stopped_limit": False, "timings": {"predicted_n": 1545}}, 3072) == (True, False)
+    # Thinking hit budget limit
+    assert detect_split_turn_think_stop({"stop_type": "limit", "stopped_limit": True, "timings": {"predicted_n": 3072}}, 3072) == (False, True)
+    assert detect_split_turn_think_stop({"stopped_word": False, "timings": {"predicted_n": 3072}}, 3072) == (False, True)
