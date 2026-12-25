@@ -16,6 +16,7 @@ from dax_eval.ple_shard import (
     QWEN4_PLE_HEAD_DIM,
     compute_head_offsets,
     compute_ple_indices,
+    inspect_lora_gguf,
     inspect_ple_gguf,
     main as ple_main,
     plan_ple_table,
@@ -170,3 +171,87 @@ def test_ple_cli_and_patch_file_integrity(capsys: pytest.CaptureFixture[str]) ->
     assert "ple_head_offsets_override" in txt
     assert "ple_head_vocab_sizes_override" in txt
     assert "per_layer_token_embd.weight" in txt
+
+
+def test_inspect_lora_gguf_valid_fused_and_shard1_compat(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    lora = _write_synthetic_gguf(
+        tmp_path / "qwen4_fused_lora.gguf",
+        kvs=[
+            ("general.architecture", 8, _pack_gguf_str("qwen4exp")),
+            ("general.type", 8, _pack_gguf_str("adapter")),
+            ("adapter.type", 8, _pack_gguf_str("lora")),
+            ("adapter.lora.alpha", 6, struct.pack("<f", 32.0)),
+        ],
+        tensors=[
+            ("blk.20.attn_qkv_gate.weight.lora_a", [2048, 32], 1),
+            ("blk.20.attn_qkv_gate.weight.lora_b", [32, 12288], 1),
+            ("blk.20.ssm_out.weight.lora_a", [4096, 16], 1),
+            ("blk.20.ssm_out.weight.lora_b", [16, 2048], 1),
+            ("blk.23.attn_q.weight.lora_a", [2048, 16], 1),
+            ("blk.23.attn_q.weight.lora_b", [16, 8192], 1),
+        ],
+    )
+    rep = inspect_lora_gguf(lora)
+    assert rep["ok"] is True
+    assert rep["n_pairs"] == 3
+    assert rep["ranks"] == [16, 32]
+    assert rep["layer_range"] == [20, 23]
+    assert rep["fused_qwen4_layers"] == 1
+    assert rep["unfused_qwen4_layers"] == []
+
+    shard1_ok = _write_synthetic_gguf(
+        tmp_path / "shard1_ok.gguf",
+        kvs=[("general.architecture", 8, _pack_gguf_str("qwen4exp"))],
+        tensors=[
+            ("blk.20.attn_qkv_gate.weight", [2048, 12288], 14),
+            ("blk.20.ssm_out.weight", [4096, 2048], 14),
+            ("blk.23.attn_q.weight", [2048, 8192], 14),
+        ],
+    )
+    rc = ple_main(["inspect-lora", str(lora), "--shard1", str(shard1_ok)])
+    assert rc == 0
+    cli_rep = json.loads(capsys.readouterr().out)
+    assert cli_rep["ok"] is True
+    assert cli_rep["shard1_checked"] is True
+
+    shard1_bad = _write_synthetic_gguf(
+        tmp_path / "shard1_bad.gguf",
+        kvs=[("general.architecture", 8, _pack_gguf_str("qwen4exp"))],
+        tensors=[
+            ("blk.20.attn_qkv_gate.weight", [2048, 8192], 14),  # wrong out dim; missing ssm_out & attn_q
+        ],
+    )
+    bad_compat = inspect_lora_gguf(lora, shard1_path=shard1_bad)
+    assert bad_compat["ok"] is False
+    assert any("shape_mismatch_vs_shard1" in e for e in bad_compat["errors"])
+    assert any("missing_base_tensor_in_shard1" in e for e in bad_compat["errors"])
+
+
+def test_inspect_lora_gguf_rejects_unfused_qwen4_and_orphan_tensors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bad_lora = _write_synthetic_gguf(
+        tmp_path / "unfused_bad.gguf",
+        kvs=[
+            ("general.architecture", 8, _pack_gguf_str("qwen4exp")),
+            ("general.type", 8, _pack_gguf_str("adapter")),
+            ("adapter.type", 8, _pack_gguf_str("lora")),
+            # Missing adapter.lora.alpha
+        ],
+        tensors=[
+            ("blk.20.attn_qkv.weight.lora_a", [2048, 16], 1),
+            ("blk.20.attn_qkv.weight.lora_b", [16, 8192], 1),
+            ("blk.20.attn_gate.weight.lora_a", [2048, 16], 1),
+            ("blk.20.attn_gate.weight.lora_b", [16, 4096], 1),
+            ("blk.23.attn_v.weight.lora_a", [2048, 16], 1),  # orphan lora_a without lora_b
+            ("blk.23.attn_k.weight.lora_a", [2048, 16], 1),
+            ("blk.23.attn_k.weight.lora_b", [8, 512], 1),  # rank mismatch 16 != 8
+        ],
+    )
+    rc = ple_main(["inspect-lora", str(bad_lora)])
+    assert rc == 1
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["ok"] is False
+    assert rep["unfused_qwen4_layers"] == [20]
+    assert any("unfused_qwen4_linear_attn_layers" in e for e in rep["errors"])
+    assert any("missing_lora_b:blk.23.attn_v.weight" in e for e in rep["errors"])
+    assert any("lora_rank_mismatch:blk.23.attn_k.weight" in e for e in rep["errors"])
+    assert any("invalid_lora_alpha" in e for e in rep["errors"])

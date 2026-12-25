@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 from typing import Any, BinaryIO
@@ -396,6 +397,136 @@ def verify_ple_shard_compat(shard1_path: Path, shard2_path: Path) -> dict[str, A
     }
 
 
+_BLK_TENSOR_RE = re.compile(r"^blk\.(\d+)\.(.+)$")
+
+
+def inspect_lora_gguf(path: Path, *, shard1_path: Path | None = None) -> dict[str, Any]:
+    """Validate a GGUF LoRA adapter (including Qwen4 attn_qkv_gate fusion and optional Shard-1 compat).
+
+    Catches silent llama.cpp load failures before deploying to a Fabric notebook or server:
+      - Missing general.type='adapter', adapter.type='lora', or positive adapter.lora.alpha
+      - Orphan lora_a/lora_b tensors or inner-rank dimension mismatches
+      - Unfused Qwen4 linear-attention tensors (attn_qkv / attn_gate instead of attn_qkv_gate)
+      - Optional cross-check against base Shard-1 architecture, tensor names, and matmul shapes
+    """
+    hdr = read_gguf_header(path)
+    kv = hdr["kv"]
+    tensors = hdr["tensors"]
+    errors: list[str] = []
+
+    arch = str(kv.get("general.architecture") or "")
+    gtype = str(kv.get("general.type") or "")
+    atype = str(kv.get("adapter.type") or "")
+    alpha = kv.get("adapter.lora.alpha")
+
+    if gtype != "adapter":
+        errors.append(f"unexpected_general_type:{gtype or 'missing'} (expected 'adapter')")
+    if atype != "lora":
+        errors.append(f"unexpected_adapter_type:{atype or 'missing'} (expected 'lora')")
+    if not isinstance(alpha, (int, float)) or float(alpha) <= 0:
+        errors.append(f"invalid_lora_alpha:{alpha!r}")
+
+    a_map: dict[str, dict[str, Any]] = {}
+    b_map: dict[str, dict[str, Any]] = {}
+    other_tensors: list[str] = []
+    for tname, tinfo in tensors.items():
+        if tname.endswith(".lora_a"):
+            a_map[tname[: -len(".lora_a")]] = tinfo
+        elif tname.endswith(".lora_b"):
+            b_map[tname[: -len(".lora_b")]] = tinfo
+        else:
+            other_tensors.append(tname)
+
+    if not a_map and not b_map:
+        errors.append("no_lora_tensors_found")
+    if other_tensors:
+        errors.append(f"unexpected_non_lora_tensors:{len(other_tensors)}")
+
+    bases = sorted(set(a_map) | set(b_map))
+    ranks_seen: set[int] = set()
+    layers_seen: set[int] = set()
+    modules_seen: set[str] = set()
+    fused_qwen4_layers: set[int] = set()
+    unfused_qwen4_layers: set[int] = set()
+
+    for base in bases:
+        ta = a_map.get(base)
+        tb = b_map.get(base)
+        if ta is None:
+            errors.append(f"missing_lora_a:{base}")
+            continue
+        if tb is None:
+            errors.append(f"missing_lora_b:{base}")
+            continue
+        da = ta["dims"]
+        db = tb["dims"]
+        if len(da) != 2 or len(db) != 2:
+            errors.append(f"non_2d_lora_tensor:{base}:a={da},b={db}")
+        elif da[1] != db[0]:
+            errors.append(f"lora_rank_mismatch:{base}:a_r={da[1]}!=b_r={db[0]}")
+        else:
+            ranks_seen.add(int(da[1]))
+
+        m = _BLK_TENSOR_RE.match(base)
+        if m:
+            layer_idx = int(m.group(1))
+            mod_name = m.group(2)
+            layers_seen.add(layer_idx)
+            modules_seen.add(mod_name)
+            if arch == "qwen4exp":
+                if mod_name == "attn_qkv_gate.weight":
+                    fused_qwen4_layers.add(layer_idx)
+                elif mod_name in ("attn_qkv.weight", "attn_gate.weight"):
+                    unfused_qwen4_layers.add(layer_idx)
+
+    if unfused_qwen4_layers:
+        errors.append(
+            f"unfused_qwen4_linear_attn_layers:{sorted(unfused_qwen4_layers)} "
+            "(fuse attn_qkv + attn_gate into attn_qkv_gate before loading in llama.cpp)"
+        )
+
+    shard1_checked = False
+    if shard1_path is not None:
+        shard1_checked = True
+        s1 = read_gguf_header(shard1_path)
+        s1_arch = str(s1["kv"].get("general.architecture") or "")
+        if arch and s1_arch and arch != s1_arch:
+            errors.append(f"arch_mismatch_vs_shard1:{arch}!={s1_arch}")
+        s1_tensors = s1["tensors"]
+        for base in bases:
+            ta = a_map.get(base)
+            tb = b_map.get(base)
+            if base not in s1_tensors:
+                errors.append(f"missing_base_tensor_in_shard1:{base}")
+                continue
+            b_dims = s1_tensors[base]["dims"]
+            if ta and tb and len(ta["dims"]) == 2 and len(tb["dims"]) == 2 and len(b_dims) == 2:
+                if ta["dims"][0] != b_dims[0] or tb["dims"][1] != b_dims[1]:
+                    errors.append(
+                        f"shape_mismatch_vs_shard1:{base}:lora=({ta['dims'][0]},{tb['dims'][1]})!=base=({b_dims[0]},{b_dims[1]})"
+                    )
+
+    return {
+        "ok": len(errors) == 0,
+        "path": str(path),
+        "file_mb": round(hdr["file_bytes"] / 1e6, 2),
+        "arch": arch,
+        "general_type": gtype,
+        "adapter_type": atype,
+        "alpha": float(alpha) if isinstance(alpha, (int, float)) else alpha,
+        "n_tensors": hdr["n_tensors"],
+        "n_pairs": len(set(a_map) & set(b_map)),
+        "ranks": sorted(ranks_seen),
+        "layer_range": [min(layers_seen), max(layers_seen)] if layers_seen else None,
+        "n_layers": len(layers_seen),
+        "fused_qwen4_layers": len(fused_qwen4_layers),
+        "unfused_qwen4_layers": sorted(unfused_qwen4_layers),
+        "target_modules": sorted(modules_seen),
+        "shard1_checked": shard1_checked,
+        "errors": errors,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Zero-dependency DAX-PLE Shard-2 planner, hasher, and GGUF validator.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -411,6 +542,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("shard1", type=Path)
     p_ver.add_argument("shard2", type=Path)
 
+    p_lora = sub.add_parser("inspect-lora", help="Validate a GGUF LoRA adapter (including Qwen4 attn_qkv_gate fusion and optional Shard-1 compat).")
+    p_lora.add_argument("lora", type=Path)
+    p_lora.add_argument("--shard1", type=Path, default=None, help="Optional base Shard-1 GGUF to cross-check tensor names and shapes.")
+
     p_hash = sub.add_parser("hash", help="Compute exact Qwen4 PLE row indices for a comma-separated list of token IDs.")
     p_hash.add_argument("tokens", help="Comma-separated integer token IDs, e.g. '100,200,300'")
     p_hash.add_argument("--preset", choices=sorted(PLE_PRESETS), default="128k")
@@ -425,6 +560,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep["ok"] else 1
     if args.cmd == "verify":
         rep = verify_ple_shard_compat(args.shard1, args.shard2)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+    if args.cmd == "inspect-lora":
+        rep = inspect_lora_gguf(args.lora, shard1_path=args.shard1)
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
     if args.cmd == "hash":
