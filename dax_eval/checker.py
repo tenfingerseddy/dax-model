@@ -253,6 +253,7 @@ VALID_CROSSFILTER_DIRS = {
     "1",
     "2",
 }
+VALID_OFFSET_BLANKS = {"KEEP", "DEFAULT", "FIRST", "LAST"}
 VAR_NAME_DECL_RE = re.compile(r"\bVAR\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", re.IGNORECASE)
 VAR_QUAL_COL_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:'([A-Za-z_][A-Za-z0-9_]*)'|([A-Za-z_][A-Za-z0-9_]*))\s*\[([^\]]+)\]"
@@ -498,6 +499,24 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 traps.append(
                     "dynamic_datesytd_yearend: DATESYTD() year_end_date must be a constant date string literal "
                     "(such as \"6/30\" or \"12/31\"), not a dynamic expression like DATE(...)."
+                )
+
+    for args in _iter_call_args(cleaned, "WINDOW"):
+        if (len(args) >= 2 and args[0].strip() == "0" and args[1].strip().upper() == "ABS") or (
+            len(args) >= 4 and args[2].strip() == "0" and args[3].strip().upper() == "ABS"
+        ):
+            traps.append(
+                "invalid_window_abs_zero: DAX WINDOW() ABS positions are 1-based (1 = first row, -1 = last row); "
+                "use (1, ABS) for the start of the partition or (0, REL) for the current row, never (0, ABS)."
+            )
+
+    for args in _iter_call_args(cleaned, "OFFSET"):
+        if len(args) >= 4:
+            b = args[3].strip().upper()
+            if b and b not in VALID_OFFSET_BLANKS:
+                traps.append(
+                    f"invalid_offset_blanks({args[3].strip()}): OFFSET() 4th argument (blanks) must be "
+                    "KEEP, DEFAULT, FIRST, LAST, or omitted (pass PARTITIONBY() as the 5th argument)."
                 )
 
     return traps

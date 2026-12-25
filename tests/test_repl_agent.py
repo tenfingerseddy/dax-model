@@ -215,3 +215,24 @@ def test_crossfilter_direction_userrelationship_and_datesytd_traps() -> None:
     )
 
 
+def test_window_abs_zero_and_offset_blanks_traps() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    traps_win = check_dax_compile_traps(
+        "WINDOW(0, ABS, 0, REL, ALLSELECTED('Date'[YearMonth]), ORDERBY('Date'[YearMonth], ASC))"
+    )
+    assert any("invalid_window_abs_zero" in t for t in traps_win)
+    assert not check_dax_compile_traps(
+        "WINDOW(1, ABS, 0, REL, ALLSELECTED('Date'[YearMonth]), ORDERBY('Date'[YearMonth], ASC))"
+    )
+
+    traps_off = check_dax_compile_traps(
+        "OFFSET(-1, ALLSELECTED('Date'[YearMonth]), ORDERBY('Date'[YearMonth], ASC), PARTITIONBY('Date'[FiscalYear]))"
+    )
+    assert any("invalid_offset_blanks" in t for t in traps_off)
+    assert not check_dax_compile_traps(
+        "OFFSET(-1, ALLSELECTED('Date'[YearMonth]), ORDERBY('Date'[YearMonth], ASC), DEFAULT, PARTITIONBY('Date'[FiscalYear]))"
+    )
+
+
+
