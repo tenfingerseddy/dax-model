@@ -34,6 +34,7 @@ from dax_eval.checker import (
 from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar
 from dax_eval.hard_runner import (
     DEFAULT_HARD_SUITE,
+    PERF_ANTIPATTERN_KEYS as _HARD_PERF_ANTIPATTERN_KEYS,
     _extract_fabric_error_text,
     _normalize_measure_key,
     _render_define_measures,
@@ -48,7 +49,11 @@ from dax_eval.hard_runner import (
 from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker, make_jsonl_syntax_checker
 from dax_eval.runner import _chat_completion_with_usage
 
-PERF_ANTIPATTERN_KEYS = {"filter_entire_fact_table", "summarize_inline_agg", "iferror", "correlated_earlier_filter"}
+PERF_ANTIPATTERN_KEYS = set(_HARD_PERF_ANTIPATTERN_KEYS)
+_DEFINE_MEASURE_DECL_RE = re.compile(
+    r"(?:^|\n)\s*MEASURE\s+(?:'[^'\n]+'|[A-Za-z_][A-Za-z0-9_]*)\s*\[([^\]\n]+)\]\s*=",
+    re.IGNORECASE,
+)
 BASELINE_ONLY_ACTIONS = {"fix", "optimize", "optimize_perf", "keep_baseline"}
 _PERF_PROMPT_RE = re.compile(
     r"\b(?:optimi[sz]\w*|speed\s+up|faster|slow\w*|performance|times?\s+out|timeout|vertipaq|formula\s+engine|storage\s+engine|callback)\b",
@@ -70,6 +75,26 @@ def is_query_prompt(item: dict[str, Any]) -> bool:
     if item.get("baseline_dax") or item.get("baseline_measures") or item.get("measure_name"):
         return False
     return bool(_QUERY_PROMPT_RE.search(str(item.get("prompt") or "")))
+
+
+def build_stepwise_define_probe(define_block: str) -> str:
+    """Build a Stage-1 Tabular Engine compile+eval probe that actually invokes every DEFINE MEASURE helper.
+
+    In Analysis Services / Fabric, unreferenced DEFINE MEASURE expressions can skip runtime/context
+    checks under bare `EVALUATE ROW("__ok", 1)`. Invoking each defined measure catches bare-column,
+    scalar-context, and missing-symbol errors before Stage 2.
+    """
+    seen: list[str] = []
+    seen_low: set[str] = set()
+    for m in _DEFINE_MEASURE_DECL_RE.finditer(define_block or ""):
+        name = m.group(1).strip()
+        if name and name.lower() not in seen_low:
+            seen_low.add(name.lower())
+            seen.append(name)
+    if not seen:
+        return compose_stepwise_dax_query(define_block, 'EVALUATE ROW("__ok", 1)')
+    cols = ['"__ok", 1'] + [f'"__m{i}", [{nm}]' for i, nm in enumerate(seen[:8])]
+    return compose_stepwise_dax_query(define_block, f"EVALUATE ROW({', '.join(cols)})")
 
 
 def compose_stepwise_dax_query(define_block: str | None, evaluate_block: str | None) -> str:
@@ -559,6 +584,17 @@ def detect_probe_anomalies(
         flags.append("Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, or FILTER over full fact table). Use ADDCOLUMNS(SUMMARIZE(...)), DIVIDE(), and column filters.")
     if has_baseline and not is_perf_task and baseline_sig is not None and sig is not None and sig == baseline_sig:
         flags.append("Your rewritten measure produced the EXACT SAME numbers as the unmodified baseline across all 5 generic slices. Verify whether the baseline is already correct (action: 'keep_baseline') or whether your fix missed the buggy filter context.")
+    if has_baseline and is_perf_task and baseline_sig is not None and sig is not None:
+        shared_k = _shared_probe_keys([{"sig": sig}, {"sig": baseline_sig}])
+        cand_proj = _project_sig_to_keys(sig, shared_k)
+        base_proj = _project_sig_to_keys(baseline_sig, shared_k)
+        if cand_proj != base_proj:
+            dis = extract_smallest_disagreement(cand_proj, base_proj)
+            detail = f" (first diff at {dis[0]}: candidate={dis[1]} vs baseline={dis[2]})" if dis else ""
+            flags.append(
+                f"optimize_perf_baseline_mismatch: Your optimized rewrite changed live values relative to the unmodified baseline{detail}. "
+                "A performance optimization MUST preserve exact values and BLANK vs 0 semantics across every slice (Grand Total, slicers, leaf rows, empty filter)."
+            )
     if sig and not all_blank:
         # Check empty slice non-blank & constant-across-dims
         dim_vals: dict[str, set[Any]] = defaultdict(set)
@@ -912,6 +948,13 @@ def select_mbr_exec_winner(
         score = float(len(grp))
         clean_cnt = sum(1 for c in grp if c.get("antipatterns", 0) == 0)
         score += 0.35 * (clean_cnt / len(grp))
+        if is_perf_task and has_baseline and eff_baseline_sig is not None:
+            if sig == eff_baseline_sig:
+                # Exact functional parity with unmodified baseline on an optimize_perf task!
+                score += 1.5 if clean_cnt > 0 else 0.25
+            else:
+                # Faster-but-wrong rewrite must lose to exact-parity rewrites
+                score -= 1.0
         if all(c.get("has_inf_nan") for c in grp):
             score -= 1.25
         if any_non_blank_cluster and all(c.get("all_blank") for c in grp):
@@ -1190,11 +1233,12 @@ def run_alphadax_live(
             except Exception:  # noqa: BLE001
                 planned_spec_probes = []
 
-        # Precompute generic (+ spec) baseline signature if baseline exists (for deterministic keep_baseline parity!)
+        # Precompute generic (+ spec) baseline signature whenever a baseline exists
+        # (drives keep_baseline parity on fix/patch AND exact functional parity on optimize_perf!)
         has_base = bool(item.get("baseline_dax") or item.get("baseline_measures"))
         is_perf = is_perf_prompt(item.get("prompt"))
         baseline_sig: tuple[Any, ...] | None = None
-        if has_base and not is_perf:
+        if has_base:
             if item.get("baseline_dax"):
                 bprobes = build_generic_probe_queries(item, "fix", item["baseline_dax"], None, None, schema_dims)
                 bspec = compile_spec_probe_queries(item, "fix", item["baseline_dax"], None, None, planned_spec_probes)
@@ -1246,7 +1290,7 @@ def run_alphadax_live(
                     cand_def = parse_stepwise_define(s1_raw)
                     if not cand_def:
                         break
-                    probe_def = compose_stepwise_dax_query(cand_def, 'EVALUATE ROW("__ok", 1)')
+                    probe_def = build_stepwise_define_probe(cand_def)
                     try:
                         execute_dax(workspace_id, dataset_id, probe_def, access_token=access_token)
                         verified_define_block = cand_def
@@ -1340,15 +1384,20 @@ def run_alphadax_live(
                             baseline_functions=item.get("baseline_functions"),
                         )
                     if not issues:
-                        # Count anti-patterns
-                        ap_cnt = 0
+                        # Count anti-patterns against full hard_runner.PERF_ANTIPATTERN_KEYS
+                        ap_hits: dict[str, int] = {}
                         if dax:
                             ap = count_antipatterns(strip_measure_header(dax))
-                            ap_cnt = sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
+                            for ak, v in ap.items():
+                                if ak in PERF_ANTIPATTERN_KEYS and v > 0:
+                                    ap_hits[ak] = ap_hits.get(ak, 0) + v
                         elif measures:
                             for mv in measures.values():
                                 ap = count_antipatterns(strip_measure_header(mv))
-                                ap_cnt += sum(v for ak, v in ap.items() if ak in PERF_ANTIPATTERN_KEYS)
+                                for ak, v in ap.items():
+                                    if ak in PERF_ANTIPATTERN_KEYS and v > 0:
+                                        ap_hits[ak] = ap_hits.get(ak, 0) + v
+                        ap_cnt = sum(ap_hits.values())
 
                         probes = build_generic_probe_queries(item, action, dax, measures, functions, schema_dims)
                         if probes:
@@ -1368,11 +1417,25 @@ def run_alphadax_live(
                             if not compiled and err_msg:
                                 issues = [f"Tabular Engine compile error: {err_msg}"]
                             elif compiled and ap_cnt > 0:
+                                hit_list = ", ".join(sorted(ap_hits))
                                 issues = [
-                                    "Performance anti-pattern detected (inline SUMMARIZE aggregation, IFERROR, FILTER over full fact table, "
-                                    "or O(N^2) correlated FILTER(..., EARLIER(...)) loop). "
-                                    "Use ADDCOLUMNS(SUMMARIZE(...)), single-pass GROUPBY aggregation, DIVIDE(), and column filters."
+                                    f"Performance anti-pattern(s) detected ({hit_list}). "
+                                    "Eliminate FILTER over full tables, COUNTROWS(FILTER(...)), bare ALL(FactTable) inside CALCULATE, "
+                                    "inline SUMMARIZE aggregations, IFERROR, scalar VARs inside CALCULATE, and iterator callbacks; "
+                                    "use KEEPFILTERS/column predicates, ADDCOLUMNS(SUMMARIZE(...)), single-pass GROUPBY, and DIVIDE()."
                                 ]
+                            elif compiled and is_perf and baseline_sig is not None and sig is not None:
+                                shared_k = _shared_probe_keys([{"sig": sig}, {"sig": baseline_sig}])
+                                c_proj = _project_sig_to_keys(sig, shared_k)
+                                b_proj = _project_sig_to_keys(baseline_sig, shared_k)
+                                if c_proj != b_proj:
+                                    diff_txt = format_execution_diff(c_proj, b_proj, max_diffs=6)
+                                    issues = [
+                                        "optimize_perf baseline parity mismatch: your rewrite changed live values vs the unmodified baseline "
+                                        "(Option A = your rewrite, Option B = baseline):\n"
+                                        f"{diff_txt}\n"
+                                        "Preserve exact numeric values AND BLANK vs 0 semantics across every slice while keeping zero anti-patterns."
+                                    ]
                         else:
                             compiled = True
 

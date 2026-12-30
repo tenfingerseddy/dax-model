@@ -502,3 +502,64 @@ def test_selective_studio_skips_clean_non_baseline_measure(monkeypatch) -> None:
     seen.clear()
     A.run_alphadax_live([base_item], schema_text="### Date\n- FiscalYear\n", base_url="x", model="m", workspace_id="w", dataset_id="d", n_samples=1, repair_turns=2, selective_studio=True, prune_context=False)
     assert any("compiled cleanly" in s for s in seen)
+
+
+def test_alphadax_shares_all_hard_runner_perf_antipattern_keys() -> None:
+    """AlphaDAX must share the exact 8-key hard_runner.PERF_ANTIPATTERN_KEYS set (no stale/missing keys)."""
+    from dax_eval.alphadax import PERF_ANTIPATTERN_KEYS as ALPHADAX_PERF_KEYS
+    from dax_eval.hard_runner import PERF_ANTIPATTERN_KEYS as HARD_PERF_KEYS
+
+    assert ALPHADAX_PERF_KEYS == set(HARD_PERF_KEYS)
+    for k in (
+        "full_table_filter",
+        "countrows_filter",
+        "all_bare_table_in_calc",
+        "iterator_callback",
+        "scalar_var_in_calculate",
+        "repeated_time_calc",
+    ):
+        assert k in ALPHADAX_PERF_KEYS
+
+
+def test_optimize_perf_baseline_parity_anomaly_and_mbr_selection() -> None:
+    """optimize_perf must flag baseline value divergence and rank exact-parity clean rewrites above wrong-value rewrites."""
+    from dax_eval.alphadax import detect_probe_anomalies, select_mbr_exec_winner
+
+    base_sig = (("generic", ((("[slice]", ("STR", "grand")), ("[k]", ("STR", "ALL")), ("[v]", ("NUM", 100.0))),)),)
+    wrong_sig = (("generic", ((("[slice]", ("STR", "grand")), ("[k]", ("STR", "ALL")), ("[v]", ("NUM", 95.0))),)),)
+
+    anoms = detect_probe_anomalies(
+        wrong_sig,
+        is_perf_task=True,
+        has_baseline=True,
+        baseline_sig=base_sig,
+    )
+    assert any("optimize_perf_baseline_mismatch" in a for a in anoms), anoms
+    assert detect_probe_anomalies(base_sig, is_perf_task=True, has_baseline=True, baseline_sig=base_sig) == []
+
+    # Even with 2 faster wrong-value drafts vs 1 clean exact-parity draft, MBR must pick the exact-parity draft!
+    c_wrong_1 = {"action": "optimize", "dax": "SUM('Sales'[A])", "measures": None, "functions": None, "why": "w1", "compiled": True, "sig": wrong_sig, "engine_ms": 10.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False, "raw": ""}
+    c_wrong_2 = {"action": "optimize", "dax": "SUM('Sales'[B])", "measures": None, "functions": None, "why": "w2", "compiled": True, "sig": wrong_sig, "engine_ms": 12.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False, "raw": ""}
+    c_exact = {"action": "optimize", "dax": "CALCULATE([Sales], KEEPFILTERS('P'[C]=\"X\"))", "measures": None, "functions": None, "why": "ok", "compiled": True, "sig": base_sig, "engine_ms": 20.0, "antipatterns": 0, "has_inf_nan": False, "all_blank": False, "raw": ""}
+    win = select_mbr_exec_winner([c_wrong_1, c_wrong_2, c_exact], baseline_sig=base_sig, has_baseline=True, is_perf_task=True)
+    assert win["why"] == "ok"
+
+
+def test_build_stepwise_define_probe_invokes_defined_measures() -> None:
+    """Stage-1 DEFINE probe must evaluate every defined MEASURE helper instead of bare EVALUATE ROW("__ok", 1)."""
+    from dax_eval.alphadax import build_stepwise_define_probe
+
+    def_with_measures = (
+        "DEFINE\n"
+        "FUNCTION SafeRatio = (a: DOUBLE, b: DOUBLE) => DIVIDE(a, b)\n"
+        "MEASURE 'Sales'[Helper A] = SUM('Sales'[Amount])\n"
+        "MEASURE 'Sales'[Helper B] = SafeRatio([Helper A], 10)"
+    )
+    q = build_stepwise_define_probe(def_with_measures)
+    assert '"__ok", 1' in q
+    assert '"__m0", [Helper A]' in q
+    assert '"__m1", [Helper B]' in q
+
+    # Function-only DEFINE block still falls back cleanly to EVALUATE ROW("__ok", 1)
+    q_fn = build_stepwise_define_probe("DEFINE\nFUNCTION DoubleIt = (x: DOUBLE) => x * 2")
+    assert 'EVALUATE ROW("__ok", 1)' in q_fn
