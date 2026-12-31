@@ -51,7 +51,7 @@ from dax_eval.parser_bridge import (
     make_jsonl_syntax_checker,
 )
 from dax_eval.prompts import DAX_UDF_REFERENCE_GUIDE
-from dax_eval.runner import _chat_completion_with_usage
+from dax_eval.runner import _chat_completion_with_usage, strip_think_for_history
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARD_DIR = REPO_ROOT / "benchmarks" / "hard"
@@ -1224,6 +1224,7 @@ def run_hard_live(
             total_ms += ms
             total_tokens += comp_tokens
             action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
+            action = normalize_action_by_shape(item, action, dax, measures, functions)
 
             if attempt >= self_repair or action in ("keep_baseline", "abstain_missing_schema"):
                 break
@@ -1261,7 +1262,7 @@ def run_hard_live(
                 + "\n".join(f"- {m}" for m in issues)
             )
             messages = list(messages) + [
-                {"role": "assistant", "content": raw},
+                {"role": "assistant", "content": strip_think_for_history(raw)},
                 {"role": "user", "content": feedback},
             ]
 

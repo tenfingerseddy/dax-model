@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import time
 import urllib.error
@@ -34,6 +35,17 @@ from dax_eval.prompts import build_messages
 
 DEFAULT_BENCHMARK = Path(__file__).resolve().parent.parent / "benchmarks" / "dax_bench_100.json"
 TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
+def strip_think_for_history(text: str) -> str:
+    """Remove `<think>...</think>` blocks before appending an assistant turn to multi-turn history.
+
+    Prevents 5k-10k token context blowups and HTTP 400 n_ctx overflows on repair/inspection turns
+    while preserving the exact JSON answer payload.
+    """
+    cleaned = _THINK_BLOCK_RE.sub("", text or "").strip()
+    return cleaned if cleaned else (text or "").strip()
 
 
 def _post_json_with_retries(
@@ -73,7 +85,7 @@ def _split_turn_llguidance_completion(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 180.0,
+    timeout_s: float = 360.0,
     retries: int = 2,
     retry_base_s: float = 0.5,
     top_p: float | None = None,
@@ -196,7 +208,7 @@ def _chat_completion_with_usage(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 180.0,
+    timeout_s: float = 360.0,
     retries: int = 2,
     retry_base_s: float = 0.5,
     top_p: float | None = None,
@@ -282,7 +294,7 @@ def chat_completion(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 180.0,
+    timeout_s: float = 360.0,
 ) -> tuple[str, float]:
     """Send one OpenAI-compatible /v1/chat/completions request and return (content, elapsed_ms)."""
     content, elapsed_ms, _ = _chat_completion_with_usage(
@@ -428,7 +440,7 @@ def _eval_one_live_item(
             + "\n".join(f"- {msg}" for msg in issues)
         )
         messages = list(messages) + [
-            {"role": "assistant", "content": raw},
+            {"role": "assistant", "content": strip_think_for_history(raw)},
             {"role": "user", "content": feedback},
         ]
 

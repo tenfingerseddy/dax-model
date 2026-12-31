@@ -416,6 +416,8 @@ def test_stepwise_author_query_composition_and_live_flow(monkeypatch) -> None:
     assert stitched.startswith("DEFINE\n") and "EVALUATE ROW" in stitched
     # Already-complete DEFINE...EVALUATE passes through without duplicate DEFINE
     assert A.compose_stepwise_dax_query(def_blk, stitched).count("DEFINE") == 1
+    assert A.compose_stepwise_dax_query("DEFINE", ev_blk) == ev_blk
+    assert A.parse_stepwise_define('{"define": "DEFINE", "why": "none"}') == ""
     assert A.parse_stepwise_define('<think>ok</think>{"define": "DEFINE\\n  FUNCTION F = (x) => x", "why": "plan"}').startswith("DEFINE")
 
     # Mocked 2-stage live flow: Stage 1 compiles DEFINE helpers -> Stage 2 emits EVALUATE -> stitched & graded!
@@ -563,3 +565,164 @@ def test_build_stepwise_define_probe_invokes_defined_measures() -> None:
     # Function-only DEFINE block still falls back cleanly to EVALUATE ROW("__ok", 1)
     q_fn = build_stepwise_define_probe("DEFINE\nFUNCTION DoubleIt = (x: DOUBLE) => x * 2")
     assert 'EVALUATE ROW("__ok", 1)' in q_fn
+
+
+def test_split_turn_llguidance_wired_into_stepwise_and_diff_judge(monkeypatch) -> None:
+    """When --llguidance split_json is enabled, stepwise Stage-1 and diff_judge must pass split_turn_grammar."""
+    import json
+    import dax_eval.alphadax as A
+
+    q_item = {"id": "V2-Q-SPLIT", "prompt": "Write a DAX query with DEFINE FUNCTION and return a result table."}
+    seen_grammars: list[str | None] = []
+    calls = iter([
+        json.dumps({"define": "DEFINE\nFUNCTION F = (x: DOUBLE) => x * 2", "why": "helper"}),
+        json.dumps({"action": "author_query", "dax": 'EVALUATE ROW("v", F(1))', "why": "cand1"}),
+        json.dumps({"action": "author_query", "dax": 'EVALUATE ROW("v", F(2))', "why": "cand2"}),
+        json.dumps({"choice": "A", "why": "exact"}),
+    ])
+
+    def fake_chat(**kw):
+        seen_grammars.append(kw.get("split_turn_grammar"))
+        return next(calls), 1.0, 10
+
+    def fake_exec(w, d, q, access_token=None):
+        if "F(2)" in q:
+            return [{"[v]": 4.0}], 1.0
+        return [{"[v]": 2.0}], 1.0
+
+    monkeypatch.setattr(A, "_chat_completion_with_usage", fake_chat)
+    monkeypatch.setattr(A, "execute_dax", fake_exec)
+    monkeypatch.setattr(A, "grade_hard_item", lambda it, act, dax, **kw: {"id": it["id"], "passed": True, "family": "x", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"})
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+
+    A.run_alphadax_live(
+        [q_item],
+        schema_text="### Sales\n- Amount\n",
+        base_url="x",
+        model="m",
+        workspace_id="w",
+        dataset_id="d",
+        n_samples=2,
+        repair_turns=0,
+        stepwise_query=True,
+        diff_judge=True,
+        llguidance="split_json",
+        prune_context=False,
+    )
+    assert len(seen_grammars) == 4
+    assert seen_grammars[0] and seen_grammars[0].startswith("%llguidance {}") and "define" in seen_grammars[0]
+    assert seen_grammars[3] and seen_grammars[3].startswith("%llguidance {}") and "choice" in seen_grammars[3]
+
+
+def test_strip_think_for_history_prevents_multi_turn_context_overflow() -> None:
+    """Multi-turn repair/inspect history must strip <think>...</think> blocks while preserving JSON."""
+    from dax_eval.runner import strip_think_for_history
+
+    raw = '<think>\n5000 tokens of long reasoning\n</think>\n{"action": "author", "dax": "SUM(Sales[Amt])", "why": "ok"}'
+    stripped = strip_think_for_history(raw)
+    assert "<think>" not in stripped and "</think>" not in stripped
+    assert stripped == '{"action": "author", "dax": "SUM(Sales[Amt])", "why": "ok"}'
+    # Fallback when output has only a think block
+    only_think = "<think>unfinished</think>"
+    assert strip_think_for_history(only_think) == only_think
+
+
+def test_alphadax_normalizes_fix_to_optimize_on_perf_tasks(monkeypatch) -> None:
+    """AlphaDAX must normalize drifted action='fix' -> 'optimize' on performance optimization prompts."""
+    import json
+    import dax_eval.alphadax as A
+
+    perf_item = {
+        "id": "T-PERF-NORM",
+        "prompt": "Optimize this slow VertiPaq measure for performance without changing values.",
+        "measure_name": "FastSales",
+        "measure_table": "Sales",
+        "baseline_dax": "SUMX(FILTER(Sales, Sales[Qty] > 0), Sales[Amount])",
+    }
+    graded_actions: list[str] = []
+
+    monkeypatch.setattr(A, "execute_dax", lambda w, d, q, access_token=None: ([{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0))
+    monkeypatch.setattr(
+        A,
+        "grade_hard_item",
+        lambda it, act, dax, **kw: graded_actions.append(act) or {"id": it["id"], "passed": True, "family": "x", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"},
+    )
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+    monkeypatch.setattr(
+        A,
+        "_chat_completion_with_usage",
+        lambda **kw: (json.dumps({"action": "fix", "dax": "CALCULATE(SUM('Sales'[Amount]), 'Sales'[Qty] > 0)", "why": "faster"}), 1.0, 10),
+    )
+
+    A.run_alphadax_live(
+        [perf_item],
+        schema_text="### Sales\n- Amount\n- Qty\n",
+        base_url="x",
+        model="m",
+        workspace_id="w",
+        dataset_id="d",
+        n_samples=1,
+        repair_turns=0,
+        prune_context=False,
+    )
+    assert graded_actions == ["optimize"]
+
+
+def test_diff_judge_skipped_on_optimize_perf_with_baseline_oracle(monkeypatch) -> None:
+    """Blind diff_judge must not override MBR's baseline-parity + zero-antipattern oracle on optimize_perf."""
+    import json
+    import dax_eval.alphadax as A
+
+    perf_item = {
+        "id": "T-PERF-NOJUDGE",
+        "prompt": "Optimize this slow VertiPaq measure for performance without changing values.",
+        "measure_name": "FastSales",
+        "measure_table": "Sales",
+        "baseline_dax": "SUMX(FILTER(Sales, Sales[Qty] > 0), Sales[Amount])",
+    }
+    calls = iter([
+        json.dumps({"action": "optimize", "dax": "SUMX(FILTER(Sales, Sales[Qty] > 0), Sales[Amount])", "why": "slow_copy"}),
+        json.dumps({"action": "optimize", "dax": "CALCULATE(SUM('Sales'[Amount]), 'Sales'[Qty] > 0)", "why": "fast_clean"}),
+        # If diff_judge erroneously ran, it would consume this 3rd call and pick the bad candidate:
+        json.dumps({"choice": "A", "why": "wrong_override"}),
+    ])
+    llm_calls = 0
+    graded_dax: list[str | None] = []
+
+    def fake_chat(**kw):
+        nonlocal llm_calls
+        llm_calls += 1
+        return next(calls), 1.0, 10
+
+    def fake_exec(w, d, q, access_token=None):
+        if "KEEPFILTERS" in q or "CALCULATE(SUM('Sales'[Amount])" in q:
+            return [{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0
+        if "SUMX(FILTER" in q:
+            # Baseline returns 100.0; pretend slow copy drifted to 99.0 only on non-baseline if needed,
+            # or both match baseline 100.0 and differ in antipatterns (0 vs >0):
+            return [{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0
+        return [{"[slice]": "grand", "[k]": "ALL", "[v]": 100.0}], 1.0
+
+    monkeypatch.setattr(A, "_chat_completion_with_usage", fake_chat)
+    monkeypatch.setattr(A, "execute_dax", fake_exec)
+    monkeypatch.setattr(
+        A,
+        "grade_hard_item",
+        lambda it, act, dax, **kw: graded_dax.append(dax) or {"id": it["id"], "passed": True, "family": "x", "tier": "hard", "gate1_syntax": True, "gate2_engine": True, "gate3_quality": True, "engine_ms": 1.0, "reason": "ok"},
+    )
+    monkeypatch.setattr(A, "summarize_hard_results", lambda recs, **kw: {"records": recs})
+
+    A.run_alphadax_live(
+        [perf_item],
+        schema_text="### Sales\n- Amount\n- Qty\n",
+        base_url="x",
+        model="m",
+        workspace_id="w",
+        dataset_id="d",
+        n_samples=2,
+        repair_turns=0,
+        diff_judge=True,
+        prune_context=False,
+    )
+    assert llm_calls == 2
+    assert graded_dax == ["CALCULATE(SUM('Sales'[Amount]), 'Sales'[Qty] > 0)"]

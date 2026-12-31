@@ -31,7 +31,7 @@ from dax_eval.checker import (
     count_antipatterns,
     strip_measure_header,
 )
-from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar
+from dax_eval.grammar import LLGUIDANCE_MODES, compile_request_grammar, parse_llguidance_mode
 from dax_eval.hard_runner import (
     DEFAULT_HARD_SUITE,
     PERF_ANTIPATTERN_KEYS as _HARD_PERF_ANTIPATTERN_KEYS,
@@ -43,13 +43,24 @@ from dax_eval.hard_runner import (
     execute_dax,
     extract_hard_candidate_v2,
     grade_hard_item,
+    normalize_action_by_shape,
     resolve_schema_path,
     summarize_hard_results,
 )
 from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker, make_jsonl_syntax_checker
-from dax_eval.runner import _chat_completion_with_usage
+from dax_eval.runner import _chat_completion_with_usage, strip_think_for_history
 
 PERF_ANTIPATTERN_KEYS = set(_HARD_PERF_ANTIPATTERN_KEYS)
+_STEPWISE_DEFINE_SPLIT_GRAMMAR = (
+    "%llguidance {}\n"
+    'start: "{" "\\"define\\":\\"" JSON_STR "\\",\\"why\\":\\"" JSON_STR "\\"" "}"\n'
+    'JSON_STR: /(?:[^"\\\\\\n\\r]|\\\\["\\\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*/\n'
+)
+_DIFF_JUDGE_SPLIT_GRAMMAR = (
+    "%llguidance {}\n"
+    'start: "{" "\\"choice\\":\\"" ("A" | "B") "\\",\\"why\\":\\"" JSON_STR "\\"" "}"\n'
+    'JSON_STR: /(?:[^"\\\\\\n\\r]|\\\\["\\\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*/\n'
+)
 _DEFINE_MEASURE_DECL_RE = re.compile(
     r"(?:^|\n)\s*MEASURE\s+(?:'[^'\n]+'|[A-Za-z_][A-Za-z0-9_]*)\s*\[([^\]\n]+)\]\s*=",
     re.IGNORECASE,
@@ -109,7 +120,7 @@ def compose_stepwise_dax_query(define_block: str | None, evaluate_block: str | N
     m_ev = re.search(r"(?im)^\s*EVALUATE\b", def_s)
     if m_ev:
         def_s = def_s[: m_ev.start()].strip()
-    if not def_s:
+    if not def_s or re.fullmatch(r"DEFINE\s*", def_s, re.IGNORECASE):
         return eval_s
     if not re.match(r"^\s*DEFINE\b", def_s, re.IGNORECASE):
         def_s = "DEFINE\n" + def_s
@@ -177,6 +188,8 @@ def parse_stepwise_define(raw_text: str) -> str:
             obj, end = decoder.raw_decode(text, brace)
             if isinstance(obj, dict) and ("define" in obj or "dax" in obj):
                 val = str(obj.get("define") or obj.get("dax") or "").strip()
+                if not re.search(r"\b(?:FUNCTION|MEASURE|VAR|TABLE)\b", val, re.IGNORECASE):
+                    return ""
                 return val
             idx = max(end, brace + 1)
         except json.JSONDecodeError:
@@ -1269,6 +1282,7 @@ def run_alphadax_live(
         tot_toks = 0
 
         # Optional Stage-1 DEFINE helper pre-compilation for long author_query tasks (zero leakage)
+        _, is_split_llg = parse_llguidance_mode(llguidance)
         verified_define_block: str = ""
         if stepwise_query and is_query_prompt(item):
             s1_msgs = build_stepwise_query_stage1_messages(
@@ -1284,6 +1298,7 @@ def run_alphadax_live(
                         temperature=0.2,
                         seed=seed + 551 + s1_try,
                         api_key=api_key,
+                        split_turn_grammar=_STEPWISE_DEFINE_SPLIT_GRAMMAR if is_split_llg else None,
                     )
                     tot_ms += s1_ms
                     tot_toks += s1_toks
@@ -1299,7 +1314,7 @@ def run_alphadax_live(
                         if s1_try == 0:
                             err_txt = _extract_fabric_error_text(str(exc))
                             s1_msgs = list(s1_msgs) + [
-                                {"role": "assistant", "content": s1_raw},
+                                {"role": "assistant", "content": strip_think_for_history(s1_raw)},
                                 {
                                     "role": "user",
                                     "content": f"Your Stage-1 DEFINE block failed to compile: {err_txt}\nFix ONLY the DEFINE helpers and return JSON {{\"define\": \"DEFINE\\n...\", \"why\": \"...\"}}.",
@@ -1345,6 +1360,7 @@ def run_alphadax_live(
                 tot_ms += ms
                 tot_toks += toks
                 action, dax, measures, functions, why = extract_hard_candidate_v2(raw)
+                action = normalize_action_by_shape(item, action, dax, measures, functions)
                 if verified_define_block and action == "author_query" and dax:
                     dax = compose_stepwise_dax_query(verified_define_block, dax)
                 compiled = False
@@ -1467,7 +1483,7 @@ def run_alphadax_live(
                     msgs = [
                         dict(base_msgs[0]),
                         {"role": "user", "content": base_msgs[1]["content"] + hint},
-                        {"role": "assistant", "content": raw},
+                        {"role": "assistant", "content": strip_think_for_history(raw)},
                         {"role": "user", "content": fb_inspect},
                     ]
                     continue
@@ -1489,7 +1505,7 @@ def run_alphadax_live(
                 msgs = [
                     dict(base_msgs[0]),
                     {"role": "user", "content": base_msgs[1]["content"] + hint},
-                    {"role": "assistant", "content": raw},
+                    {"role": "assistant", "content": strip_think_for_history(raw)},
                     {"role": "user", "content": feedback},
                 ]
 
@@ -1504,8 +1520,10 @@ def run_alphadax_live(
         winner = select_mbr_exec_winner(
             candidates, baseline_sig=baseline_sig, has_baseline=has_base, is_perf_task=is_perf
         )
-        # Optional blind single-slice differential judge when top-2 compiled clusters disagree
-        if diff_judge:
+        # Optional blind single-slice differential judge when top-2 compiled clusters disagree.
+        # Skip on optimize_perf when baseline_sig is available: MBR already has the exact baseline
+        # parity + zero-antipattern oracle and blind LLM tie-breaking must not override it.
+        if diff_judge and not (is_perf and baseline_sig is not None):
             comp = [
                 c for c in candidates
                 if c.get("compiled") and c.get("sig") is not None
@@ -1537,6 +1555,7 @@ def run_alphadax_live(
                             temperature=0.0,
                             seed=seed + 777 + order.get(item["id"], 0),
                             api_key=api_key,
+                            split_turn_grammar=_DIFF_JUDGE_SPLIT_GRAMMAR if is_split_llg else None,
                         )
                         tot_ms += j_ms
                         tot_toks += j_toks
@@ -1676,6 +1695,7 @@ def run_alphadax_debate_live(
                     split_turn_grammar=split_grammar,
                 )
                 act, dax, meas, fns, why = extract_hard_candidate_v2(raw)
+                act = normalize_action_by_shape(item, act, dax, meas, fns)
                 comp_ok, sig, eng_ms, has_inf, all_blk, ap_cnt = False, None, 0.0, False, True, 0
                 issues: list[str] = []
                 if act in ("keep_baseline", "abstain_missing_schema"):
@@ -1721,7 +1741,7 @@ def run_alphadax_debate_live(
                 if attempt == 0:
                     keep_note = f"Keep the EXACT same JSON 'action' value ('{act}') as your previous turn. " if act != "parse_error" else ""
                     msgs = list(msgs) + [
-                        {"role": "assistant", "content": raw},
+                        {"role": "assistant", "content": strip_think_for_history(raw)},
                         {"role": "user", "content": f"Fix these compile errors. {keep_note}\n" + "\n".join(f"- {m}" for m in issues)},
                     ]
             winner = chosen or {

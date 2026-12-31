@@ -50,7 +50,7 @@ from dax_eval.hard_runner import (
     summarize_hard_results,
 )
 from dax_eval.parser_bridge import ExternalSyntaxFn, make_command_syntax_checker, make_jsonl_syntax_checker
-from dax_eval.runner import _chat_completion_with_usage
+from dax_eval.runner import _chat_completion_with_usage, strip_think_for_history
 
 REPL_SYSTEM_ADDON = (
     "\n\nYou have access to a LIVE Microsoft Fabric / Tabular Engine DAX Studio REPL on this exact semantic model!\n"
@@ -414,7 +414,7 @@ def run_repl_live(
                         obs = execute_repl_tool_query(
                             payload["query"], workspace_id=workspace_id, dataset_id=dataset_id, access_token=access_token
                         )
-                        msgs.append({"role": "assistant", "content": raw})
+                        msgs.append({"role": "assistant", "content": strip_think_for_history(raw)})
                         msgs.append({
                             "role": "user",
                             "content": f"Live DAX Studio result ({max(0, max_tool_calls - tool_calls_used)} tool calls left):\n{obs}\n\nNext: run another targeted diagnostic query or submit your final verified JSON object.",
@@ -422,7 +422,7 @@ def run_repl_live(
                         continue
                     if repair_turns_used < max_repair_turns:
                         repair_turns_used += 1
-                        msgs.append({"role": "assistant", "content": raw})
+                        msgs.append({"role": "assistant", "content": strip_think_for_history(raw)})
                         msgs.append({
                             "role": "user",
                             "content": "Tool budget is exhausted. Do NOT call run_dax again; submit your ONE final JSON answer object (action, dax/measures/functions, why) now.",
@@ -480,7 +480,7 @@ def run_repl_live(
                         + "\n".join(f"- {a}" for a in severe)
                         + f"\n{keep_note}Fix and resubmit."
                     )
-                    msgs.append({"role": "assistant", "content": raw})
+                    msgs.append({"role": "assistant", "content": strip_think_for_history(raw)})
                     msgs.append({"role": "user", "content": fb})
                     continue
                 break
