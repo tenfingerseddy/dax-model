@@ -519,6 +519,38 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                     "KEEP, DEFAULT, FIRST, LAST, or omitted (pass PARTITIONBY() as the 5th argument)."
                 )
 
+    for fn in ("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "COUNTAX", "PRODUCTX", "MEDIANX"):
+        for args in _iter_call_args(cleaned, fn):
+            non_empty = [a for a in args if a.strip()]
+            if len(non_empty) != 2:
+                traps.append(
+                    f"iterator_arity_error({fn}): DAX {fn}(table, expression) takes exactly 2 arguments, got {len(non_empty)}."
+                )
+                break
+
+    for args in _iter_call_args(cleaned, "SUMMARIZE"):
+        non_empty = [a for a in args if a.strip()]
+        if len(non_empty) < 2:
+            traps.append(
+                f"summarize_min_arity: DAX SUMMARIZE(table, groupBy_column, ...) requires at least 2 arguments, got {len(non_empty)} "
+                "(use VALUES/DISTINCT for a single table/column)."
+            )
+            break
+
+    reserved_udf_params = {
+        "weight", "cell", "cells", "row", "rows", "empty", "table",
+        "var", "return", "measure", "function", "define", "evaluate",
+    }
+    for m in _UDF_DECL_RE.finditer(cleaned):
+        fn_name = m.group(1)
+        for raw_p in m.group(2).split(","):
+            pname = raw_p.strip().split(":", 1)[0].strip().split()[0] if raw_p.strip() else ""
+            if pname.lower() in reserved_udf_params:
+                traps.append(
+                    f"reserved_udf_param_name({fn_name}:{pname}): '{pname}' is a reserved DAX keyword in 2026 UDF parameter lists "
+                    f"(triggers Fabric 'The syntax for \"{pname}\" is incorrect'); rename to '_{pname}' or '{pname}Val'."
+                )
+
     return traps
 
 

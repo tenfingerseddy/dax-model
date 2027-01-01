@@ -235,4 +235,32 @@ def test_window_abs_zero_and_offset_blanks_traps() -> None:
     )
 
 
+def test_iterator_arity_summarize_min_arity_and_reserved_udf_param_traps() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    traps_sx = check_dax_compile_traps("SUMX('Sales', 'Sales'[Qty], 'Sales'[Price])")
+    assert any("iterator_arity_error(SUMX)" in t for t in traps_sx)
+    assert not check_dax_compile_traps("SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])")
+
+    traps_sum = check_dax_compile_traps("COUNTROWS(SUMMARIZE('Sales'))")
+    assert any("summarize_min_arity" in t for t in traps_sum)
+    assert not check_dax_compile_traps("COUNTROWS(SUMMARIZE('Sales', 'Sales'[StoreKey]))")
+
+    bad_udf = (
+        "DEFINE\n"
+        "    FUNCTION CreditedAUD = (net : NUMERIC VAL, weight : NUMERIC VAL) => net * weight\n"
+        "EVALUATE ROW(\"X\", CreditedAUD(10, 0.5))"
+    )
+    traps_udf = check_dax_compile_traps(bad_udf)
+    assert any("reserved_udf_param_name(CreditedAUD:weight)" in t for t in traps_udf)
+
+    good_udf = (
+        "DEFINE\n"
+        "    FUNCTION CreditedAUD = (net : NUMERIC VAL, weightPct : NUMERIC VAL) => net * weightPct\n"
+        "EVALUATE ROW(\"X\", CreditedAUD(10, 0.5))"
+    )
+    assert not check_dax_compile_traps(good_udf)
+
+
+
 
