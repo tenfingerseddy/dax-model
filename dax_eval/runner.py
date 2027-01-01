@@ -85,9 +85,9 @@ def _split_turn_llguidance_completion(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 360.0,
-    retries: int = 2,
-    retry_base_s: float = 0.5,
+    timeout_s: float = 900.0,
+    retries: int = 4,
+    retry_base_s: float = 2.0,
     top_p: float | None = None,
     presence_penalty: float | None = None,
     seed: int = 42,
@@ -101,7 +101,7 @@ def _split_turn_llguidance_completion(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    root = base_url.rstrip("/")
+    root = re.sub(r"/v1/?$", "", base_url.rstrip("/"))
     t0 = time.perf_counter()
 
     tmpl = _post_json_with_retries(
@@ -208,9 +208,9 @@ def _chat_completion_with_usage(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 360.0,
-    retries: int = 2,
-    retry_base_s: float = 0.5,
+    timeout_s: float = 900.0,
+    retries: int = 4,
+    retry_base_s: float = 2.0,
     top_p: float | None = None,
     presence_penalty: float | None = None,
     seed: int = 42,
@@ -294,7 +294,7 @@ def chat_completion(
     max_tokens: int,
     temperature: float,
     api_key: str | None = None,
-    timeout_s: float = 360.0,
+    timeout_s: float = 900.0,
 ) -> tuple[str, float]:
     """Send one OpenAI-compatible /v1/chat/completions request and return (content, elapsed_ms)."""
     content, elapsed_ms, _ = _chat_completion_with_usage(

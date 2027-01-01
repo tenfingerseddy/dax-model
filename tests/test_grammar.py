@@ -317,3 +317,41 @@ def test_detect_split_turn_think_stop_handles_b13501_stop_type_and_limits() -> N
     # Thinking hit budget limit
     assert detect_split_turn_think_stop({"stop_type": "limit", "stopped_limit": True, "timings": {"predicted_n": 3072}}, 3072) == (False, True)
     assert detect_split_turn_think_stop({"stopped_word": False, "timings": {"predicted_n": 3072}}, 3072) == (False, True)
+
+
+def test_split_turn_strips_v1_and_uses_long_reasoning_timeout(monkeypatch) -> None:
+    """Native llama-server endpoints must strip /v1 and default to 900s timeout + 4 retries."""
+    import dax_eval.runner as runner
+
+    seen_urls: list[str] = []
+    seen_timeouts: list[float] = []
+    seen_retries: list[int] = []
+
+    def fake_post(url, payload, *, headers, timeout_s, retries, retry_base_s):
+        seen_urls.append(url)
+        seen_timeouts.append(timeout_s)
+        seen_retries.append(retries)
+        if url.endswith("/apply-template"):
+            return {"prompt": "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>\n"}
+        if "grammar" not in payload:
+            return {"content": "reasoning</think>", "timings": {"predicted_n": 10}}
+        return {"content": '{"action":"keep_baseline"}', "timings": {"predicted_n": 5}}
+
+    monkeypatch.setattr(runner, "_post_json_with_retries", fake_post)
+    out, _, toks = runner._split_turn_llguidance_completion(
+        "http://127.0.0.1:8080/v1/",
+        [{"role": "user", "content": "hi"}],
+        answer_grammar="%llguidance {}",
+        max_tokens=10752,
+        temperature=0.6,
+    )
+    assert toks == 15
+    assert '{"action":"keep_baseline"}' in out
+    assert seen_urls == [
+        "http://127.0.0.1:8080/apply-template",
+        "http://127.0.0.1:8080/completion",
+        "http://127.0.0.1:8080/completion",
+    ]
+    assert seen_timeouts[1] >= 900.0 and seen_timeouts[2] >= 900.0
+    assert all(r >= 4 for r in seen_retries)
+
