@@ -1082,3 +1082,38 @@ def test_hard_runner_fixes_429_retry_patch_define_and_dynamic_measure_table(monk
     rows, _ = hr._fab_execute_dax("w", "d", "EVALUATE ROW(\"v\", 99)")
     assert calls["n"] == 2
     assert rows == [{"[v]": 99}]
+
+
+def test_v328_empty_define_window_blanks_and_topn_order_traps() -> None:
+    from dax_eval.checker import check_dax_compile_traps
+
+    # 1. Empty DEFINE immediately followed by EVALUATE
+    assert any("empty_define_block" in t for t in check_dax_compile_traps("DEFINE\n    EVALUATE ROW(\"x\", 1)"))
+    assert any("empty_define_block" in t for t in check_dax_compile_traps("DEFINE /* comment */ EVALUATE VALUES('Dim'[A])"))
+    assert check_dax_compile_traps("DEFINE VAR _x = 1 EVALUATE ROW(\"x\", _x)") == []
+    assert check_dax_compile_traps("DEFINE MEASURE 'Sales'[M] = 1 EVALUATE ROW(\"x\", [M])") == []
+
+    # 2. WINDOW 7th arg (blanks) only accepts DEFAULT or omitted in Tabular Engine
+    assert any(
+        "invalid_window_blanks" in t
+        for t in check_dax_compile_traps("WINDOW(1, ABS, 0, REL, ALL('Cal'[YM]), ORDERBY('Cal'[YM], ASC), KEEP)")
+    )
+    assert any(
+        "invalid_window_blanks" in t
+        for t in check_dax_compile_traps(
+            "WINDOW(1, ABS, 0, REL, ALL('Cal'[YM]), ORDERBY('Cal'[YM], ASC), PARTITIONBY('Cal'[FY]))"
+        )
+    )
+    assert check_dax_compile_traps("WINDOW(1, ABS, 0, REL, ALL('Cal'[YM]), ORDERBY('Cal'[YM], ASC), DEFAULT, PARTITIONBY('Cal'[FY]))") == []
+    assert check_dax_compile_traps("WINDOW(1, ABS, 0, REL, ALL('Cal'[YM]), ORDERBY('Cal'[YM], ASC), , PARTITIONBY('Cal'[FY]))") == []
+
+    # 3. TOPN order arguments (indices 3, 5, ...) must be DESC/ASC/0/1/FALSE/TRUE
+    assert any("invalid_topn_order" in t for t in check_dax_compile_traps('TOPN(5, VALUES(\'P\'[Name]), [Rev], "DESC")'))
+    assert any("invalid_topn_order" in t for t in check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], DESCENDING)"))
+    assert any("invalid_topn_order" in t for t in check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], 'P'[Name])"))
+    assert any("invalid_topn_order" in t for t in check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], DESC, 'P'[Name], -1)"))
+    assert check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], DESC, 'P'[Name], ASC)") == []
+    assert check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], 0, 'P'[Name], 1)") == []
+    assert check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev], FALSE(), 'P'[Name], TRUE())") == []
+    assert check_dax_compile_traps("TOPN(5, VALUES('P'[Name]), [Rev])") == []
+

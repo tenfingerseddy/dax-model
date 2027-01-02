@@ -509,6 +509,30 @@ def check_dax_compile_traps(expr: str) -> list[str]:
                 "invalid_window_abs_zero: DAX WINDOW() ABS positions are 1-based (1 = first row, -1 = last row); "
                 "use (1, ABS) for the start of the partition or (0, REL) for the current row, never (0, ABS)."
             )
+        if len(args) >= 7:
+            wb = args[6].strip().upper()
+            if wb and wb != "DEFAULT":
+                traps.append(
+                    f"invalid_window_blanks({args[6].strip()}): DAX WINDOW() 7th argument (blanks) only supports "
+                    "DEFAULT or omitted in Tabular Engine (pass PARTITIONBY() as the 8th argument)."
+                )
+
+    if re.search(r"\bDEFINE\s+EVALUATE\b", cleaned, re.IGNORECASE):
+        traps.append(
+            "empty_define_block: DAX DEFINE must contain at least one MEASURE, VAR, TABLE, COLUMN, or FUNCTION "
+            "declaration before EVALUATE (omit DEFINE when no query-scoped helpers are defined)."
+        )
+
+    valid_topn_orders = {"0", "1", "ASC", "DESC", "TRUE", "FALSE", "TRUE()", "FALSE()"}
+    for args in _iter_call_args_raw(expr or "", "TOPN"):
+        for idx in range(3, len(args), 2):
+            ord_tok = args[idx].strip()
+            if ord_tok and ord_tok.upper() not in valid_topn_orders:
+                traps.append(
+                    f"invalid_topn_order({ord_tok}): DAX TOPN() order argument #{(idx - 1) // 2} must be "
+                    "DESC, ASC, 0, 1, FALSE, or TRUE (never a quoted string, DESCENDING/ASCENDING, or column expression)."
+                )
+                break
 
     for args in _iter_call_args(cleaned, "OFFSET"):
         if len(args) >= 4:
